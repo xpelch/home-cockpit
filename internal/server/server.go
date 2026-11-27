@@ -190,6 +190,15 @@ type sweepFailure struct {
 	Error string `json:"error"`
 }
 
+type saveNoteRequest struct {
+	Filename string `json:"filename"`
+	Content  string `json:"content"`
+}
+
+type saveNoteResponse struct {
+	Path string `json:"path"`
+}
+
 type sweepResponse struct {
 	Succeeded []string       `json:"succeeded"`
 	Failed    []sweepFailure `json:"failed"`
@@ -339,6 +348,7 @@ func (srv *Server) registerRoutes() {
 	srv.mux.HandleFunc("POST /api/actions/remove-worktree", srv.handleRemoveWorktree)
 	srv.mux.HandleFunc("POST /api/actions/sweep", srv.handleSweep)
 	srv.mux.HandleFunc("POST /api/actions/decide", srv.handleDecide)
+	srv.mux.HandleFunc("POST /api/actions/save-note", srv.handleSaveNote)
 	srv.mux.HandleFunc("POST /api/workspace/switch", srv.handleWorkspaceSwitch)
 	srv.mux.HandleFunc("POST /api/workspace/pick", srv.handleWorkspacePick)
 	srv.mux.HandleFunc("GET /", srv.handleStatic)
@@ -1651,6 +1661,66 @@ func (srv *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func isValidNoteFilename(filename string) bool {
+	if len(filename) < 4 || len(filename) > 120 || !strings.HasSuffix(filename, ".md") {
+		return false
+	}
+	if strings.Contains(filename, "..") || strings.ContainsAny(filename, `/\`) {
+		return false
+	}
+	for _, ch := range filename {
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		if !isAlphaNum && ch != '.' && ch != '_' && ch != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func (srv *Server) handleSaveNote(w http.ResponseWriter, r *http.Request) {
+	if !srv.isAuthorizedMutation(r) {
+		writeJSONError(w, http.StatusForbidden, "invalid session token or origin")
+		return
+	}
+
+	const maxNoteBodyBytes = 256 * 1024
+	var payload saveNoteRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxNoteBodyBytes+4096)).Decode(&payload); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+
+	filename := strings.TrimSpace(payload.Filename)
+	if !isValidNoteFilename(filename) {
+		writeJSONError(w, http.StatusBadRequest, "filename must be a clean .md basename")
+		return
+	}
+	if strings.TrimSpace(payload.Content) == "" || len(payload.Content) > maxNoteBodyBytes {
+		writeJSONError(w, http.StatusBadRequest, "note content must be non-empty and under 256 KB")
+		return
+	}
+
+	homeRoot, config := srv.activeWorkspace()
+	notesDirName := strings.TrimSpace(config.NotesDir)
+	if notesDirName == "" {
+		notesDirName = "notes"
+	}
+	notesRoot := filepath.Join(homeRoot, notesDirName)
+	if err := os.MkdirAll(notesRoot, 0o755); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("prepare notes directory: %v", err))
+		return
+	}
+
+	targetPath := filepath.Join(notesRoot, filename)
+	if err := os.WriteFile(targetPath, []byte(payload.Content), 0o644); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("write note: %v", err))
+		return
+	}
+
+	relPath := filepath.ToSlash(filepath.Join(notesDirName, filename))
+	writeJSON(w, http.StatusOK, saveNoteResponse{Path: relPath})
 }
 
 func (srv *Server) handleWorkspacePick(w http.ResponseWriter, r *http.Request) {

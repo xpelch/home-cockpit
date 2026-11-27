@@ -36,6 +36,7 @@ interface HeaderProps {
   readonly onSwitchWorkspace: (path: string) => void;
   readonly onPickWorkspace?: () => Promise<boolean>;
   readonly onOpenNewLane?: () => void;
+  readonly onOpenDailyDigest?: () => void;
   readonly onToggleShortcutsHelp?: () => void;
 }
 
@@ -56,6 +57,7 @@ export function Header({
   onSwitchWorkspace,
   onPickWorkspace,
   onOpenNewLane,
+  onOpenDailyDigest,
   onToggleShortcutsHelp,
 }: HeaderProps): ReactNode {
   const [showCustomPath, setShowCustomPath] = useState<boolean>(false);
@@ -107,6 +109,13 @@ export function Header({
       label: alertsEnabled ? "Desktop alerts: On" : "Desktop alerts: Off",
       active: alertsEnabled,
       onSelect: onToggleAlerts,
+    });
+  }
+  if (onOpenDailyDigest) {
+    settingsMenuItems.push({
+      id: "digest",
+      label: "Daily digest (d)",
+      onSelect: onOpenDailyDigest,
     });
   }
   if (onToggleShortcutsHelp) {

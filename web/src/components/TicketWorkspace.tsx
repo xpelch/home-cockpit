@@ -48,6 +48,7 @@ interface TicketWorkspaceProps {
   readonly onCopyTicketPrompt: (ticket: Ticket) => void;
   readonly onArchiveTicket: (ticketKey: string) => void;
   readonly onSaveDecision: (input: SaveDecisionInput) => void;
+  readonly onFixFailingCI?: (ticket: Ticket, checkName?: string, detailsUrl?: string) => void;
   readonly onInspectSession?: (sessionId: string) => void;
   readonly onOpenRepoPath?: (targetPath: string) => void;
 }
@@ -81,6 +82,7 @@ export function TicketWorkspace({
   onCopyTicketPrompt,
   onArchiveTicket,
   onSaveDecision,
+  onFixFailingCI,
   onInspectSession,
   onOpenRepoPath,
 }: TicketWorkspaceProps): ReactNode {
@@ -307,6 +309,15 @@ export function TicketWorkspace({
                 label: "Copy resume prompt",
                 onSelect: () => onCopyTicketPrompt(ticket),
               },
+              ...(ticket.matchedPr?.checks === "fail" && onFixFailingCI
+                ? [
+                    {
+                      id: "fix-ci",
+                      label: "Fix failing CI with agent",
+                      onSelect: () => onFixFailingCI(ticket),
+                    },
+                  ]
+                : []),
               {
                 id: "archive",
                 label: "Archive ticket",
@@ -688,6 +699,15 @@ export function TicketWorkspace({
                         <span className={`stamp stamp-${checkConclusionTone(check.conclusion)}`}>
                           {check.conclusion}
                         </span>
+                        {check.conclusion === "fail" && onFixFailingCI ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => onFixFailingCI(ticket, check.name, check.detailsUrl)}
+                          >
+                            Fix with Agent
+                          </button>
+                        ) : null}
                         {check.detailsUrl ? (
                           <a
                             href={check.detailsUrl}

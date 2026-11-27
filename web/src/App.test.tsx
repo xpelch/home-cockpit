@@ -419,6 +419,7 @@ function createFakeClient(): {
     fetchTelemetry: vi.fn().mockResolvedValue({
       days: 7,
       totalCostUsd: 4.5,
+      dailyBurnRateUsd: 0.64,
       totalCacheSavingsUsd: 7.2,
       cacheHitRatio: 0.82,
       totalInputTokens: 100000,
@@ -430,6 +431,7 @@ function createFakeClient(): {
       daily: [],
       byHarness: [],
       byModel: [],
+      byRepo: [],
       topSessions: [],
       generatedAt: "2026-11-27T15:00:00Z",
     } satisfies TelemetrySnapshot),
@@ -473,6 +475,7 @@ function createFakeClient(): {
     removeWorktree: vi.fn().mockResolvedValue(undefined),
     runSweep,
     saveDecision,
+    saveNote: vi.fn().mockResolvedValue({ path: "notes/2026-11-27-daily-digest.md" }),
     switchWorkspace,
     pickWorkspaceFolder,
   };

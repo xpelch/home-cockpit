@@ -74,8 +74,17 @@ func TestComputeTelemetry_AggregatesHarnessesAndDedupesClaudeStreaming(t *testin
 	if telemetry.CacheHitRatio < 0.75 || telemetry.CacheHitRatio > 0.90 {
 		t.Fatalf("unexpected CacheHitRatio: %f", telemetry.CacheHitRatio)
 	}
-	if len(telemetry.ByHarness) != 3 || len(telemetry.TopSessions) != 3 {
-		t.Fatalf("expected 3 harnesses and 3 sessions, got %d / %d", len(telemetry.ByHarness), len(telemetry.TopSessions))
+	if len(telemetry.ByHarness) != 3 || len(telemetry.TopSessions) != 3 || len(telemetry.ByRepo) != 1 {
+		t.Fatalf("expected 3 harnesses, 3 sessions, and 1 repo, got %d / %d / %d", len(telemetry.ByHarness), len(telemetry.TopSessions), len(telemetry.ByRepo))
+	}
+	if math.Abs(telemetry.DailyBurnRateUSD-(telemetry.TotalCostUSD/7.0)) > 0.0001 {
+		t.Fatalf("DailyBurnRateUSD = %f, want %f", telemetry.DailyBurnRateUSD, telemetry.TotalCostUSD/7.0)
+	}
+	if telemetry.ByRepo[0].Repo != "demo" || telemetry.ByRepo[0].SessionsCount != 3 || telemetry.ByRepo[0].CacheHitRatio <= 0 {
+		t.Fatalf("unexpected ByRepo entry: %+v", telemetry.ByRepo[0])
+	}
+	if telemetry.TopSessions[0].CacheHitRatio <= 0 {
+		t.Fatalf("expected positive TopSessions[0].CacheHitRatio, got %f", telemetry.TopSessions[0].CacheHitRatio)
 	}
 	// Verify Claude exact deduped sonnet calculation:
 	// (10k*3 + 90k*0.3 + 5k*3.75 + 2k*15) / 1e6 = (30000 + 27000 + 18750 + 30000) / 1e6 = 0.10575

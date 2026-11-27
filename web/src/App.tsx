@@ -3,10 +3,11 @@ import { createCockpitClient, type CockpitClient } from "./api/client";
 import { parseRadarSnapshot } from "./api/schema";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { ContextBar } from "./components/ContextBar";
+import { DailyDigestModal } from "./components/DailyDigestModal";
 import { DetailDrawer, type DrawerSelection } from "./components/DetailDrawer";
 import { Header, type ColorTheme } from "./components/Header";
 import { NeedsYouView } from "./components/NeedsYouView";
-import { NewLaneModal } from "./components/NewLaneModal";
+import { NewLaneModal, type NewLaneInitialValues } from "./components/NewLaneModal";
 import { NotesArchiveView } from "./components/NotesArchiveView";
 import { RadarView, type RadarStatusFilter, type RadarViewMode } from "./components/RadarView";
 import { ReposView } from "./components/ReposView";
@@ -17,6 +18,7 @@ import { TicketWorkspace } from "./components/TicketWorkspace";
 import { TicketsView } from "./components/TicketsView";
 import type { StageFilterValue } from "./domain/filters";
 import { computeAttentionSummary, diffNotificationEvents } from "./domain/notifications";
+import { findPrimarySessionForTicket, resolveTicketWorktreePath } from "./domain/sessionLink";
 import { partitionSnapshot } from "./domain/triage";
 import { useResizableWidth } from "./domain/useResizableWidth";
 import type {
@@ -112,10 +114,14 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     initialUrlState.selectedTicketKey,
   );
   const [showNewLaneModal, setShowNewLaneModal] = useState<boolean>(false);
+  const [newLaneInitialValues, setNewLaneInitialValues] = useState<NewLaneInitialValues | null>(
+    null,
+  );
   const [isSpawningLane, setIsSpawningLane] = useState<boolean>(false);
   const [spawnLaneError, setSpawnLaneError] = useState<string | null>(null);
   const [compactingSessionId, setCompactingSessionId] = useState<string | null>(null);
   const [steeringSessionId, setSteeringSessionId] = useState<string | null>(null);
+  const [draftSteerPrompt, setDraftSteerPrompt] = useState<string | null>(null);
   const [selectedRadarSessionId, setSelectedRadarSessionId] = useState<string | null>(null);
   const [radarViewMode, setRadarViewMode] = useState<RadarViewMode>("sessions");
   const [radarStatusFilter, setRadarStatusFilter] = useState<RadarStatusFilter>("all");
@@ -127,6 +133,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const [alertsEnabled, setAlertsEnabled] = useState<boolean>(readInitialAlerts);
   const previousRadarRef = useRef<RadarSnapshot | null>(null);
   const [showCommandPalette, setShowCommandPalette] = useState<boolean>(false);
+  const [showDailyDigest, setShowDailyDigest] = useState<boolean>(false);
+  const [isSavingDigest, setIsSavingDigest] = useState<boolean>(false);
   const [isLiveConnected, setIsLiveConnected] = useState<boolean>(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -335,6 +343,13 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           setShowCommandPalette(false);
           return;
         }
+        if (showDailyDigest) {
+          event.stopPropagation();
+          if (!isSavingDigest) {
+            setShowDailyDigest(false);
+          }
+          return;
+        }
         if (showShortcutsHelp) {
           event.stopPropagation();
           setShowShortcutsHelp(false);
@@ -344,6 +359,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           event.stopPropagation();
           if (!isSpawningLane) {
             setShowNewLaneModal(false);
+            setNewLaneInitialValues(null);
             setSpawnLaneError(null);
           }
           return;
@@ -379,8 +395,15 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
 
       if (event.key === "n" || event.key === "N") {
         event.preventDefault();
+        setNewLaneInitialValues(null);
         setSpawnLaneError(null);
         setShowNewLaneModal(true);
+        return;
+      }
+
+      if (event.key === "d" || event.key === "D") {
+        event.preventDefault();
+        setShowDailyDigest((current) => !current);
         return;
       }
 
@@ -388,6 +411,98 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         event.preventDefault();
         handleRefreshAll();
         return;
+      }
+
+      if (
+        !showCommandPalette &&
+        !showDailyDigest &&
+        !showShortcutsHelp &&
+        !showNewLaneModal &&
+        !drawerSelection
+      ) {
+        const lowerKey = event.key.toLowerCase();
+        if (lowerKey === "e" || lowerKey === "t" || lowerKey === "c") {
+          const snapshot = snapshotState.status === "success" ? snapshotState.data : null;
+          const activeTicket =
+            selectedTicketKey && snapshot
+              ? snapshot.tickets.find((ticket) => ticket.key === selectedTicketKey) ?? null
+              : null;
+          const activeSession =
+            (selectedRadarSessionId
+              ? radar?.sessions.find((session) => session.sessionId === selectedRadarSessionId)
+              : undefined) ??
+            radar?.sessions.find((session) => session.belongsToWorkspace) ??
+            radar?.sessions[0] ??
+            null;
+
+          if (lowerKey === "e") {
+            const editorPath = activeTicket
+              ? (snapshot ? resolveTicketWorktreePath(activeTicket, snapshot.repos) : null) ??
+                activeTicket.relativeDir
+              : activeTab === "radar" && activeSession?.cwd
+                ? activeSession.cwd
+                : activeTab === "repos"
+                  ? selectedRepoPath ?? snapshot?.repos[0]?.path
+                  : undefined;
+            if (editorPath) {
+              event.preventDefault();
+              void client.openInEditor(editorPath).then(() => showToast(`Opened ${editorPath} in editor`));
+              return;
+            }
+          }
+
+          if (lowerKey === "t") {
+            if (activeTab === "radar" && activeSession?.cwd && activeSession.belongsToWorkspace) {
+              event.preventDefault();
+              const isApp =
+                activeSession.harness === "antigravity" && activeSession.surface === "app";
+              void client
+                .openInTerminal(
+                  isApp
+                    ? { path: activeSession.cwd }
+                    : {
+                        path: activeSession.cwd,
+                        harness: activeSession.harness,
+                        sessionId: activeSession.sessionId,
+                      },
+                )
+                .then(() => showToast(`Opened Terminal for ${activeSession.shortId}`));
+              return;
+            }
+            const termPath = activeTicket
+              ? (snapshot ? resolveTicketWorktreePath(activeTicket, snapshot.repos) : null) ??
+                activeTicket.relativeDir
+              : activeTab === "repos"
+                ? selectedRepoPath ?? snapshot?.repos[0]?.path
+                : undefined;
+            if (termPath) {
+              event.preventDefault();
+              void client
+                .openInTerminal({ path: termPath })
+                .then(() => showToast(`Opened Terminal at ${termPath}`));
+              return;
+            }
+          }
+
+          if (
+            lowerKey === "c" &&
+            activeTab === "radar" &&
+            activeSession &&
+            !(activeSession.harness === "antigravity" && activeSession.surface === "app") &&
+            activeSession.contextTokens > 0
+          ) {
+            event.preventDefault();
+            void client
+              .compactSession({
+                harness: activeSession.harness,
+                surface: activeSession.surface,
+                sessionId: activeSession.sessionId,
+                path: activeSession.cwd || undefined,
+              })
+              .then(() => showToast(`Compacted ${activeSession.harness} session ${activeSession.shortId}`));
+            return;
+          }
+        }
       }
 
       if (
@@ -445,13 +560,22 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, [
+    activeTab,
+    client,
     drawerSelection,
     handleRefreshAll,
+    isSavingDigest,
     isSpawningLane,
+    radar,
+    selectedRadarSessionId,
+    selectedRepoPath,
     selectedTicketKey,
     showCommandPalette,
+    showDailyDigest,
     showNewLaneModal,
     showShortcutsHelp,
+    showToast,
+    snapshotState,
   ]);
 
   const handleSpawnLane = useCallback(
@@ -552,6 +676,97 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       }
     },
     [client, loadRadar, showToast],
+  );
+
+  const handleBatchCompactSessions = useCallback(
+    async (sessions: readonly AgentSession[]): Promise<void> => {
+      let okCount = 0;
+      for (const session of sessions) {
+        try {
+          await client.compactSession({
+            harness: session.harness,
+            surface: session.surface,
+            sessionId: session.sessionId,
+            path: session.cwd || undefined,
+          });
+          okCount++;
+        } catch {
+          // Continue remaining batch targets.
+        }
+      }
+      await loadRadar();
+      showToast(`Compacted ${okCount}/${sessions.length} session(s)`);
+    },
+    [client, loadRadar, showToast],
+  );
+
+  const handleBatchSteerSessions = useCallback(
+    async (sessions: readonly AgentSession[], prompt: string): Promise<void> => {
+      let okCount = 0;
+      for (const session of sessions) {
+        try {
+          await client.steerSession({
+            harness: session.harness,
+            surface: session.surface,
+            sessionId: session.sessionId,
+            path: session.cwd || undefined,
+            prompt,
+          });
+          okCount++;
+        } catch {
+          // Continue remaining batch targets.
+        }
+      }
+      await loadRadar();
+      showToast(`Broadcast prompt sent to ${okCount}/${sessions.length} session(s)`);
+    },
+    [client, loadRadar, showToast],
+  );
+
+  const handleSaveDigestNote = useCallback(
+    async (filename: string, content: string): Promise<void> => {
+      setIsSavingDigest(true);
+      try {
+        const result = await client.saveNote(filename, content);
+        setShowDailyDigest(false);
+        await loadSnapshot(false);
+        showToast(`Saved ${result.path}`);
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : "Failed to save digest";
+        showToast(message);
+      } finally {
+        setIsSavingDigest(false);
+      }
+    },
+    [client, loadSnapshot, showToast],
+  );
+
+  const handleFixFailingCI = useCallback(
+    (ticket: Ticket, checkName?: string, detailsUrl?: string): void => {
+      const prLabel = ticket.matchedPr ? `PR #${ticket.matchedPr.number}` : ticket.key;
+      const checkPart = checkName ? ` failing check "${checkName}"` : " failing CI checks";
+      const urlPart = detailsUrl ? ` (${detailsUrl})` : "";
+      const ciPrompt = `Inspect and fix${checkPart} on ${prLabel} for ${ticket.repo}${urlPart}, then re-run local verification.`;
+      const repos = snapshotState.status === "success" ? snapshotState.data.repos : [];
+      const linked = findPrimarySessionForTicket(ticket, radar?.sessions ?? [], repos);
+      if (linked && !(linked.harness === "antigravity" && linked.surface === "app")) {
+        setSelectedTicketKey(null);
+        setSelectedRadarSessionId(linked.sessionId);
+        setRadarViewMode("sessions");
+        setDraftSteerPrompt(ciPrompt);
+        setActiveTab("radar");
+        return;
+      }
+      setNewLaneInitialValues({
+        repoName: ticket.repo,
+        ticketKey: ticket.key,
+        branch: ticket.branch,
+        prompt: ciPrompt,
+      });
+      setSpawnLaneError(null);
+      setShowNewLaneModal(true);
+    },
+    [radar, snapshotState],
   );
 
   const handleToggleAlerts = useCallback(async (): Promise<void> => {
@@ -827,6 +1042,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           setSelectedTicketKey(null);
         }}
         onSaveDecision={(input) => void handleSaveDecision(input)}
+        onFixFailingCI={handleFixFailingCI}
         onInspectSession={(sessionId) => {
           setSelectedRadarSessionId(sessionId);
           setRadarViewMode("sessions");
@@ -915,6 +1131,14 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         setSelectedTicketKey(null);
         setActiveTab("telemetry");
       },
+    },
+    {
+      id: "act-digest",
+      category: "Action",
+      title: "Daily Engineering Digest",
+      subtitle: "Generate 24h summary of PRs, blockers, agents, and cost",
+      shortcut: "d",
+      onSelect: () => setShowDailyDigest(true),
     },
     {
       id: "act-refresh",
@@ -1102,9 +1326,11 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         onSwitchWorkspace={(path) => void handleSwitchWorkspace(path)}
         onPickWorkspace={handlePickWorkspace}
         onOpenNewLane={() => {
+          setNewLaneInitialValues(null);
           setSpawnLaneError(null);
           setShowNewLaneModal(true);
         }}
+        onOpenDailyDigest={() => setShowDailyDigest(true)}
         onToggleShortcutsHelp={() => setShowShortcutsHelp((current) => !current)}
       />
 
@@ -1180,6 +1406,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onCopyTicketPrompt={handleCopyTicketPrompt}
               onArchiveItem={(kind, itemId) => void handleArchiveItem(kind, itemId)}
               onSaveDecision={(input) => void handleSaveDecision(input)}
+              onFixFailingCI={handleFixFailingCI}
               onGoToSweep={() => {
                 setSelectedTicketKey(null);
                 setActiveTab("sweep");
@@ -1220,6 +1447,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onViewModeChange={setRadarViewMode}
               statusFilter={radarStatusFilter}
               onStatusFilterChange={setRadarStatusFilter}
+              draftSteerPrompt={draftSteerPrompt}
+              onClearDraftSteerPrompt={() => setDraftSteerPrompt(null)}
               compactingSessionId={compactingSessionId}
               steeringSessionId={steeringSessionId}
               isLiveConnected={isLiveConnected}
@@ -1241,6 +1470,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onSteerSession={(session, prompt) =>
                 handleSteerSession(session, prompt)
               }
+              onBatchCompactSessions={handleBatchCompactSessions}
+              onBatchSteerSessions={handleBatchSteerSessions}
               onUpdateAutoCompact={(session, percent) =>
                 void handleUpdateAutoCompact(session, percent)
               }
@@ -1316,6 +1547,14 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
                 setRadarViewMode("sessions");
                 setActiveTab("radar");
               }}
+              onSteerSessionWithDraft={(sessionId, prompt) => {
+                setSelectedRadarSessionId(sessionId);
+                setRadarStatusFilter("all");
+                setRadarViewMode("sessions");
+                setDraftSteerPrompt(prompt);
+                setActiveTab("radar");
+              }}
+              onCopyText={(text, label) => void handleCopyText(text, label)}
             />
           ) : (
             <NotesArchiveView
@@ -1345,13 +1584,30 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       <NewLaneModal
         isOpen={showNewLaneModal}
         repos={snapshotState.data.repos}
+        initialValues={newLaneInitialValues}
         isSubmitting={isSpawningLane}
         errorMessage={spawnLaneError}
         onClose={() => {
           setShowNewLaneModal(false);
+          setNewLaneInitialValues(null);
           setSpawnLaneError(null);
         }}
         onSubmit={(input) => void handleSpawnLane(input)}
+      />
+
+      <DailyDigestModal
+        isOpen={showDailyDigest}
+        snapshot={snapshotData}
+        radar={radar}
+        telemetry={telemetryState?.status === "success" ? telemetryState.data : null}
+        isSaving={isSavingDigest}
+        onClose={() => setShowDailyDigest(false)}
+        onCopyMarkdown={(markdown) =>
+          void handleCopyText(markdown, "Copied Daily Digest markdown")
+        }
+        onSaveNote={(filename, content) =>
+          void handleSaveDigestNote(filename, content)
+        }
       />
 
       <CommandPalette
@@ -1406,6 +1662,10 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               <div>Refresh snapshot &amp; radar</div>
               <div><kbd>n</kbd></div>
               <div>Open New Lane dialog</div>
+              <div><kbd>d</kbd></div>
+              <div>Open Daily Engineering Digest</div>
+              <div><kbd>e</kbd> / <kbd>t</kbd> / <kbd>c</kbd></div>
+              <div>Open VS Code / Terminal / Compact active target</div>
               <div><kbd>?</kbd></div>
               <div>Toggle this shortcuts reference</div>
               <div><kbd>Esc</kbd></div>

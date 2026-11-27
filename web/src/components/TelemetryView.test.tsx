@@ -7,6 +7,7 @@ import { TelemetryView } from "./TelemetryView";
 const sampleTelemetry: TelemetrySnapshot = {
   days: 7,
   totalCostUsd: 12.45,
+  dailyBurnRateUsd: 1.78,
   totalCacheSavingsUsd: 18.2,
   cacheHitRatio: 0.84,
   totalInputTokens: 200000,
@@ -67,6 +68,20 @@ const sampleTelemetry: TelemetrySnapshot = {
       cacheSavingsUsd: 14.5,
     },
   ],
+  byRepo: [
+    {
+      repo: "demo",
+      sessionsCount: 5,
+      inputTokens: 200000,
+      cacheReadTokens: 1500000,
+      cacheCreationTokens: 80000,
+      outputTokens: 45000,
+      totalTokens: 1825000,
+      estimatedCostUsd: 12.45,
+      cacheSavingsUsd: 18.2,
+      cacheHitRatio: 0.84,
+    },
+  ],
   topSessions: [
     {
       harness: "claude",
@@ -84,6 +99,7 @@ const sampleTelemetry: TelemetrySnapshot = {
       totalTokens: 1070000,
       estimatedCostUsd: 7.5,
       cacheSavingsUsd: 12.1,
+      cacheHitRatio: 0.86,
       lastActivityAt: "2026-11-27T12:00:00Z",
     },
   ],
@@ -107,9 +123,14 @@ describe("TelemetryView", () => {
     );
 
     expect(screen.getByText("$12.45")).toBeVisible();
+    expect(screen.getByText(/~\$1\.78\/day/)).toBeVisible();
     expect(screen.getByText("$18.20")).toBeVisible();
     expect(screen.getByText("84%")).toBeVisible();
     expect(screen.getByRole("img", { name: "Daily estimated spend bar chart" })).toBeVisible();
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Telemetry view" }), "repo");
+    expect(screen.getByText("By Repository")).toBeVisible();
+    expect(screen.getAllByText("demo").length).toBeGreaterThanOrEqual(2);
 
     await user.selectOptions(screen.getByRole("combobox", { name: "Time window" }), "30");
     expect(onChangeDays).toHaveBeenCalledWith(30);

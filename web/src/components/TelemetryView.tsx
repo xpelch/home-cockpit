@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { AsyncState, TelemetrySnapshot } from "../domain/types";
 
 interface TelemetryViewProps {
@@ -7,6 +7,18 @@ interface TelemetryViewProps {
   readonly onChangeDays: (days: number) => void;
   readonly onRefresh: () => void;
   readonly onSelectSession?: (sessionId: string) => void;
+}
+
+type TelemetryGroupView = "overview" | "repo" | "alerts";
+
+function parseTelemetryGroupView(value: string): TelemetryGroupView {
+  switch (value) {
+    case "repo":
+    case "alerts":
+      return value;
+    default:
+      return "overview";
+  }
 }
 
 const dayWindowOptions: readonly { readonly days: number; readonly label: string }[] = [
@@ -47,6 +59,8 @@ export function TelemetryView({
   onRefresh,
   onSelectSession,
 }: TelemetryViewProps): ReactNode {
+  const [groupView, setGroupView] = useState<TelemetryGroupView>("overview");
+
   return (
     <section aria-labelledby="telemetry-heading" className="telemetry-view">
       <div className="telemetry-header">
@@ -60,6 +74,16 @@ export function TelemetryView({
         </div>
 
         <div className="filter-bar" style={{ margin: 0 }}>
+          <select
+            aria-label="Telemetry view"
+            className="input-control select-control-compact"
+            value={groupView}
+            onChange={(event) => setGroupView(parseTelemetryGroupView(event.target.value))}
+          >
+            <option value="overview">View: Harness &amp; Model</option>
+            <option value="repo">View: By Repository</option>
+            <option value="alerts">View: Low Cache Alerts</option>
+          </select>
           <select
             aria-label="Time window"
             className="input-control select-control-compact"
@@ -83,7 +107,11 @@ export function TelemetryView({
       ) : state.status === "error" ? (
         <p className="notice-banner notice-banner-error">{state.message}</p>
       ) : (
-        <TelemetryBody data={state.data} onSelectSession={onSelectSession} />
+        <TelemetryBody
+          data={state.data}
+          groupView={groupView}
+          onSelectSession={onSelectSession}
+        />
       )}
     </section>
   );
@@ -91,9 +119,11 @@ export function TelemetryView({
 
 function TelemetryBody({
   data,
+  groupView,
   onSelectSession,
 }: {
   readonly data: TelemetrySnapshot;
+  readonly groupView: TelemetryGroupView;
   readonly onSelectSession?: (sessionId: string) => void;
 }): ReactNode {
   const maxDailyCost = Math.max(
@@ -112,7 +142,7 @@ function TelemetryBody({
           <span className="situation-label">Estimated Spend ({data.days}d)</span>
           <strong className="telemetry-kpi-value">{formatUSD(data.totalCostUsd)}</strong>
           <span className="ledger-row-note" style={{ margin: 0 }}>
-            {data.sessionsCount} session(s) analyzed
+            ~{formatUSD(data.dailyBurnRateUsd)}/day · {data.sessionsCount} session(s)
           </span>
         </div>
 
@@ -232,66 +262,34 @@ function TelemetryBody({
         </div>
       </div>
 
-      <div className="telemetry-two-col">
+      {groupView === "repo" ? (
         <div className="telemetry-panel">
           <h3 className="section-heading" style={{ marginTop: 0 }}>
-            By Harness
+            By Repository
           </h3>
-          {data.byHarness.length === 0 ? (
-            <p className="ledger-row-note">No session usage recorded in this window.</p>
+          {data.byRepo.length === 0 ? (
+            <p className="ledger-row-note">No repository attribution recorded in this window.</p>
           ) : (
             <table className="telemetry-table">
               <thead>
                 <tr>
-                  <th>Harness</th>
+                  <th>Repository</th>
                   <th>Sessions</th>
                   <th>Cache Hit</th>
                   <th>Saved</th>
-                  <th>Est. Cost</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.byHarness.map((row) => (
-                  <tr key={row.harness}>
-                    <td>
-                      <span className="code-chip">{row.harness}</span>
-                    </td>
-                    <td>{row.sessionsCount}</td>
-                    <td>{formatPercent(row.cacheHitRatio)}</td>
-                    <td style={{ color: "var(--ok)" }}>{formatUSD(row.cacheSavingsUsd)}</td>
-                    <td>
-                      <strong>{formatUSD(row.estimatedCostUsd)}</strong>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        <div className="telemetry-panel">
-          <h3 className="section-heading" style={{ marginTop: 0 }}>
-            By Model
-          </h3>
-          {data.byModel.length === 0 ? (
-            <p className="ledger-row-note">No model metrics recorded in this window.</p>
-          ) : (
-            <table className="telemetry-table">
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th>Sessions</th>
                   <th>Tokens</th>
                   <th>Est. Cost</th>
                 </tr>
               </thead>
               <tbody>
-                {data.byModel.slice(0, 8).map((row) => (
-                  <tr key={`${row.harness}-${row.model}`}>
+                {data.byRepo.map((row) => (
+                  <tr key={row.repo}>
                     <td>
-                      <span className="code-chip">{row.model}</span>
+                      <span className="code-chip">{row.repo}</span>
                     </td>
                     <td>{row.sessionsCount}</td>
+                    <td>{formatPercent(row.cacheHitRatio)}</td>
+                    <td style={{ color: "var(--ok)" }}>{formatUSD(row.cacheSavingsUsd)}</td>
                     <td>{formatTokensCompact(row.totalTokens)}</td>
                     <td>
                       <strong>{formatUSD(row.estimatedCostUsd)}</strong>
@@ -302,7 +300,139 @@ function TelemetryBody({
             </table>
           )}
         </div>
-      </div>
+      ) : groupView === "alerts" ? (
+        <div className="telemetry-panel">
+          <h3 className="section-heading" style={{ marginTop: 0 }}>
+            Low Cache Hit Sessions (&lt;50% cache hit, &ge;20k tokens)
+          </h3>
+          {(() => {
+            const coldSessions = data.topSessions.filter(
+              (item) => item.totalTokens >= 20000 && item.cacheHitRatio < 0.5,
+            );
+            if (coldSessions.length === 0) {
+              return (
+                <p className="ledger-row-note">
+                  All heavy sessions in this window maintained &ge;50% prompt-cache hit rates.
+                </p>
+              );
+            }
+            return (
+              <table className="telemetry-table">
+                <thead>
+                  <tr>
+                    <th>Session</th>
+                    <th>Harness</th>
+                    <th>Repo</th>
+                    <th>Cache Hit</th>
+                    <th>Tokens</th>
+                    <th>Est. Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {coldSessions.map((item) => (
+                    <tr key={item.sessionId}>
+                      <td>
+                        {onSelectSession ? (
+                          <button
+                            type="button"
+                            className="telemetry-link-btn"
+                            onClick={() => onSelectSession(item.sessionId)}
+                          >
+                            {item.title}
+                          </button>
+                        ) : (
+                          item.title
+                        )}
+                      </td>
+                      <td>
+                        <span className="code-chip">{item.harness}</span>
+                      </td>
+                      <td>{item.matchedRepo ?? "external"}</td>
+                      <td style={{ color: "var(--hold)" }}>{formatPercent(item.cacheHitRatio)}</td>
+                      <td>{formatTokensCompact(item.totalTokens)}</td>
+                      <td>
+                        <strong>{formatUSD(item.estimatedCostUsd)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            );
+          })()}
+        </div>
+      ) : (
+        <div className="telemetry-two-col">
+          <div className="telemetry-panel">
+            <h3 className="section-heading" style={{ marginTop: 0 }}>
+              By Harness
+            </h3>
+            {data.byHarness.length === 0 ? (
+              <p className="ledger-row-note">No session usage recorded in this window.</p>
+            ) : (
+              <table className="telemetry-table">
+                <thead>
+                  <tr>
+                    <th>Harness</th>
+                    <th>Sessions</th>
+                    <th>Cache Hit</th>
+                    <th>Saved</th>
+                    <th>Est. Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.byHarness.map((row) => (
+                    <tr key={row.harness}>
+                      <td>
+                        <span className="code-chip">{row.harness}</span>
+                      </td>
+                      <td>{row.sessionsCount}</td>
+                      <td>{formatPercent(row.cacheHitRatio)}</td>
+                      <td style={{ color: "var(--ok)" }}>{formatUSD(row.cacheSavingsUsd)}</td>
+                      <td>
+                        <strong>{formatUSD(row.estimatedCostUsd)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          <div className="telemetry-panel">
+            <h3 className="section-heading" style={{ marginTop: 0 }}>
+              By Model
+            </h3>
+            {data.byModel.length === 0 ? (
+              <p className="ledger-row-note">No model metrics recorded in this window.</p>
+            ) : (
+              <table className="telemetry-table">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Sessions</th>
+                    <th>Tokens</th>
+                    <th>Est. Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.byModel.slice(0, 8).map((row) => (
+                    <tr key={`${row.harness}-${row.model}`}>
+                      <td>
+                        <span className="code-chip">{row.model}</span>
+                      </td>
+                      <td>{row.sessionsCount}</td>
+                      <td>{formatTokensCompact(row.totalTokens)}</td>
+                      <td>
+                        <strong>{formatUSD(row.estimatedCostUsd)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="telemetry-panel">
         <h3 className="section-heading" style={{ marginTop: 0 }}>

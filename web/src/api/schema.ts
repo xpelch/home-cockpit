@@ -26,6 +26,8 @@ import type {
   RadarSnapshot,
   RemoteBranchView,
   RepoStatus,
+  RepoTelemetry,
+  SaveNoteResult,
   SessionCostSummary,
   SessionEvent,
   SessionEventKind,
@@ -469,6 +471,8 @@ function parseAgentSession(value: unknown): AgentSession {
     activityPhase: parseActivityPhase(readOptionalString(value, "activityPhase")),
     activeTool: readOptionalString(value, "activeTool"),
     lastSnippet: readOptionalString(value, "lastSnippet"),
+    estimatedCostUsd: readOptionalNumber(value, "estimatedCostUsd"),
+    cacheHitRatio: readOptionalNumber(value, "cacheHitRatio"),
     resumeCommand: readString(value, "resumeCommand"),
   };
 }
@@ -837,6 +841,24 @@ function parseModelTelemetry(value: unknown): ModelTelemetry {
   };
 }
 
+function parseRepoTelemetry(value: unknown): RepoTelemetry {
+  if (!isRecord(value)) {
+    throw new Error("Expected repo telemetry object");
+  }
+  return {
+    repo: readString(value, "repo"),
+    sessionsCount: readNumber(value, "sessionsCount"),
+    inputTokens: readNumber(value, "inputTokens"),
+    cacheReadTokens: readNumber(value, "cacheReadTokens"),
+    cacheCreationTokens: readNumber(value, "cacheCreationTokens"),
+    outputTokens: readNumber(value, "outputTokens"),
+    totalTokens: readNumber(value, "totalTokens"),
+    estimatedCostUsd: readNumber(value, "estimatedCostUsd"),
+    cacheSavingsUsd: readNumber(value, "cacheSavingsUsd"),
+    cacheHitRatio: readOptionalNumber(value, "cacheHitRatio") ?? 0,
+  };
+}
+
 function parseSessionCostSummary(value: unknown): SessionCostSummary {
   if (!isRecord(value)) {
     throw new Error("Expected session cost summary object");
@@ -857,6 +879,7 @@ function parseSessionCostSummary(value: unknown): SessionCostSummary {
     totalTokens: readNumber(value, "totalTokens"),
     estimatedCostUsd: readNumber(value, "estimatedCostUsd"),
     cacheSavingsUsd: readNumber(value, "cacheSavingsUsd"),
+    cacheHitRatio: readOptionalNumber(value, "cacheHitRatio") ?? 0,
     lastActivityAt: readString(value, "lastActivityAt"),
   };
 }
@@ -868,10 +891,12 @@ export function parseTelemetrySnapshot(raw: unknown): TelemetrySnapshot {
   const dailyRaw = raw["daily"];
   const byHarnessRaw = raw["byHarness"];
   const byModelRaw = raw["byModel"];
+  const byRepoRaw = raw["byRepo"];
   const topSessionsRaw = raw["topSessions"];
   return {
     days: readNumber(raw, "days"),
     totalCostUsd: readNumber(raw, "totalCostUsd"),
+    dailyBurnRateUsd: readOptionalNumber(raw, "dailyBurnRateUsd") ?? 0,
     totalCacheSavingsUsd: readNumber(raw, "totalCacheSavingsUsd"),
     cacheHitRatio: readNumber(raw, "cacheHitRatio"),
     totalInputTokens: readNumber(raw, "totalInputTokens"),
@@ -883,7 +908,17 @@ export function parseTelemetrySnapshot(raw: unknown): TelemetrySnapshot {
     daily: Array.isArray(dailyRaw) ? dailyRaw.map(parseDailyTelemetry) : [],
     byHarness: Array.isArray(byHarnessRaw) ? byHarnessRaw.map(parseHarnessTelemetry) : [],
     byModel: Array.isArray(byModelRaw) ? byModelRaw.map(parseModelTelemetry) : [],
+    byRepo: Array.isArray(byRepoRaw) ? byRepoRaw.map(parseRepoTelemetry) : [],
     topSessions: Array.isArray(topSessionsRaw) ? topSessionsRaw.map(parseSessionCostSummary) : [],
     generatedAt: readString(raw, "generatedAt"),
+  };
+}
+
+export function parseSaveNoteResult(raw: unknown): SaveNoteResult {
+  if (!isRecord(raw)) {
+    throw new Error("Save note response must be an object");
+  }
+  return {
+    path: readString(raw, "path"),
   };
 }

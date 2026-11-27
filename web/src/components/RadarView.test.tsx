@@ -32,6 +32,7 @@ function createTimelineStubClient(
     removeWorktree: async () => undefined,
     runSweep: unexpectedCall,
     saveDecision: unexpectedCall,
+    saveNote: unexpectedCall,
     switchWorkspace: unexpectedCall,
     pickWorkspaceFolder: unexpectedCall,
   };
@@ -192,6 +193,7 @@ describe("RadarView context bar controls", () => {
   });
 
   it("renders auto-compact error banner for CLI sessions and fetches recent activity timeline", async () => {
+    const user = userEvent.setup();
     const session = buildSession({
       harness: "claude",
       surface: "cli",
@@ -231,12 +233,14 @@ describe("RadarView context bar controls", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("Auto-compact error: claude exit status 1");
     expect(screen.getByText("Live")).toBeVisible();
+    const timelineFilter = await screen.findByRole("combobox", { name: "Timeline filter" });
+    await user.selectOptions(timelineFilter, "tool");
     expect(await screen.findByText("server.go")).toBeVisible();
-    expect(screen.getByText("Check SSE endpoint")).toBeVisible();
-    expect(fetchSessionTimeline).toHaveBeenCalledWith("claude", session.sessionId);
+    await user.selectOptions(timelineFilter, "error");
+    expect(await screen.findByText(/No matching turns or tool calls recorded yet/i)).toBeVisible();
   });
 
-  it("supports quick steering prompts, working tree diff tab, and fleet board mode", async () => {
+  it("supports quick steering prompts, diff line-to-steer, and fleet batch actions", async () => {
     const user = userEvent.setup();
     const session = buildSession({ harness: "claude", surface: "cli" });
     const onSteerSession = vi.fn().mockResolvedValue(undefined);
@@ -257,9 +261,10 @@ describe("RadarView context bar controls", () => {
       ],
       commits: [],
       diffStat: "server.go | 2 +-",
-      diff: "diff --git a/server.go b/server.go\n+func steer() {}\n",
+      diff: "diff --git a/server.go b/server.go\n@@ -12,1 +12,1 @@\n+func steer() {}\n",
       diffTruncated: false,
     });
+    const onBatchSteerSessions = vi.fn().mockResolvedValue(undefined);
     const stubClient: CockpitClient = {
       ...createTimelineStubClient(
         vi.fn().mockResolvedValue({
@@ -281,6 +286,7 @@ describe("RadarView context bar controls", () => {
         onCopyResume={onCopyResume}
         onOpenEditor={onOpenEditor}
         onSteerSession={onSteerSession}
+        onBatchSteerSessions={onBatchSteerSessions}
       />,
     );
 
@@ -295,8 +301,17 @@ describe("RadarView context bar controls", () => {
     await user.click(screen.getByRole("tab", { name: "Working Tree Diff" }));
     expect(await screen.findByText(/func/)).toBeVisible();
     expect(fetchGitInspect).toHaveBeenCalledWith(session.cwd);
+    await user.click(screen.getByRole("button", { name: "Comment on server.go:12" }));
+    expect(screen.getByRole("textbox", { name: "Follow-up prompt" })).toHaveValue(
+      "Review `server.go:12`: ",
+    );
 
     await user.selectOptions(screen.getByRole("combobox", { name: "Agent view mode" }), "fleet");
     expect(screen.getByRole("region", { name: "Agent fleet board" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Batch fleet actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Broadcast prompt..." }));
+    await user.type(screen.getByRole("textbox", { name: "Broadcast prompt" }), "Run tests");
+    await user.click(screen.getByRole("button", { name: /Send to 1/i }));
+    expect(onBatchSteerSessions).toHaveBeenCalledWith([session], "Run tests");
   });
 });

@@ -83,4 +83,32 @@ describe("FleetBoardView", () => {
     await user.click(screen.getByRole("menuitem", { name: "Inspect session" }));
     expect(onSelectSession).toHaveBeenCalledWith("s-run");
   });
+
+  it("supports selecting CLI cards and excludes desktop app cards from selection", async () => {
+    const user = userEvent.setup();
+    const onToggleSelectSession = vi.fn();
+    const cliSession = buildSession({ sessionId: "s-cli", title: "CLI Task" });
+    const appSession = buildSession({
+      sessionId: "s-app",
+      title: "App Task",
+      harness: "antigravity",
+      surface: "app",
+    });
+
+    render(
+      <FleetBoardView
+        sessions={[cliSession, appSession]}
+        selectedIds={new Set(["s-cli"])}
+        onToggleSelectSession={onToggleSelectSession}
+        onSelectSession={vi.fn()}
+      />,
+    );
+
+    const cliCheckbox = screen.getByRole("checkbox", { name: "Select CLI Task" });
+    expect(cliCheckbox).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "Select App Task" })).not.toBeInTheDocument();
+
+    await user.click(cliCheckbox);
+    expect(onToggleSelectSession).toHaveBeenCalledWith("s-cli");
+  });
 });

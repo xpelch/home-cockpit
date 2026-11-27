@@ -80,6 +80,8 @@ type AgentSession struct {
 	ActivityPhase      string       `json:"activityPhase,omitempty"`
 	ActiveTool         string       `json:"activeTool,omitempty"`
 	LastSnippet        string       `json:"lastSnippet,omitempty"`
+	EstimatedCostUSD   float64      `json:"estimatedCostUsd,omitempty"`
+	CacheHitRatio      float64      `json:"cacheHitRatio,omitempty"`
 	ResumeCommand      string       `json:"resumeCommand"`
 	WorkspaceRoots     []string     `json:"-"`
 	FilePath           string       `json:"-"`
@@ -216,6 +218,24 @@ func (scanner *Scanner) Scan(
 			)
 		}
 	}
+
+	scanner.telemetryMu.Lock()
+	if scanner.telemetryFiles != nil {
+		for index := range sessions {
+			if sessions[index].FilePath == "" {
+				continue
+			}
+			if cached, hit := scanner.telemetryFiles[sessions[index].FilePath]; hit && cached.ok {
+				sessions[index].EstimatedCostUSD = cached.record.costUSD
+				sessions[index].CacheHitRatio = computeCacheHitRatio(
+					cached.record.inputTokens,
+					cached.record.cacheReadTokens,
+					cached.record.cacheCreationTokens,
+				)
+			}
+		}
+	}
+	scanner.telemetryMu.Unlock()
 
 	sort.Slice(sessions, func(leftIdx int, rightIdx int) bool {
 		if sessions[leftIdx].BelongsToWorkspace != sessions[rightIdx].BelongsToWorkspace {

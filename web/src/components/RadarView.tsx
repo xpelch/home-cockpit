@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { CockpitClient } from "../api/client";
+import { analyzeSessionHealth } from "../domain/sessionHealth";
 import { findTicketForSession } from "../domain/sessionLink";
+import {
+  readSessionPrefs,
+  toggleMutedSession,
+  togglePinnedSession,
+  writeSessionPrefs,
+  type SessionPreferences,
+} from "../domain/sessionPrefs";
 import type {
   AgentSession,
   AsyncState,
@@ -13,15 +21,17 @@ import type {
   WorkingTreeInspection,
 } from "../domain/types";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
-import { DiffViewer } from "./DiffViewer";
+import { DiffViewer, type DiffLineReference } from "./DiffViewer";
 import { FleetBoardView } from "./FleetBoardView";
 import { InlineMarkdown } from "./MarkdownPreview";
 import { Tooltip } from "./Tooltip";
 
 export type RadarViewMode = "sessions" | "fleet";
-export type RadarStatusFilter = "all" | "waiting" | "active";
+export type RadarStatusFilter = "all" | "waiting" | "active" | "muted";
 type RadarScopeFilter = "workspace" | "all";
 type RadarHarnessFilter = "all" | "claude" | "codex" | "antigravity";
+type RadarGroupBy = "priority" | "repo" | "harness";
+type TimelineEventFilter = "all" | "tool" | "error" | "message";
 
 function parseViewMode(value: string): RadarViewMode {
   return value === "fleet" ? "fleet" : "sessions";
@@ -46,6 +56,28 @@ function parseStatusFilter(value: string): RadarStatusFilter {
   switch (value) {
     case "waiting":
     case "active":
+    case "muted":
+      return value;
+    default:
+      return "all";
+  }
+}
+
+function parseGroupBy(value: string): RadarGroupBy {
+  switch (value) {
+    case "repo":
+    case "harness":
+      return value;
+    default:
+      return "priority";
+  }
+}
+
+function parseTimelineFilter(value: string): TimelineEventFilter {
+  switch (value) {
+    case "tool":
+    case "error":
+    case "message":
       return value;
     default:
       return "all";
@@ -72,6 +104,8 @@ interface RadarViewProps {
   readonly onViewModeChange?: (mode: RadarViewMode) => void;
   readonly statusFilter?: RadarStatusFilter;
   readonly onStatusFilterChange?: (filter: RadarStatusFilter) => void;
+  readonly draftSteerPrompt?: string | null;
+  readonly onClearDraftSteerPrompt?: () => void;
   readonly compactingSessionId?: string | null;
   readonly steeringSessionId?: string | null;
   readonly isLiveConnected?: boolean;
@@ -83,6 +117,11 @@ interface RadarViewProps {
   readonly onOpenRepoPath?: (targetPath: string) => void;
   readonly onCompactSession?: (session: AgentSession) => void;
   readonly onSteerSession?: (session: AgentSession, prompt: string) => Promise<void> | void;
+  readonly onBatchCompactSessions?: (sessions: readonly AgentSession[]) => Promise<void> | void;
+  readonly onBatchSteerSessions?: (
+    sessions: readonly AgentSession[],
+    prompt: string,
+  ) => Promise<void> | void;
   readonly onUpdateAutoCompact?: (session: AgentSession, percent: number) => void;
 }
 
@@ -720,6 +759,8 @@ export function RadarView({
   onViewModeChange,
   statusFilter: controlledStatusFilter,
   onStatusFilterChange,
+  draftSteerPrompt,
+  onClearDraftSteerPrompt,
   compactingSessionId,
   steeringSessionId,
   isLiveConnected = false,
@@ -731,12 +772,16 @@ export function RadarView({
   onOpenRepoPath,
   onCompactSession,
   onSteerSession,
+  onBatchCompactSessions,
+  onBatchSteerSessions,
   onUpdateAutoCompact,
 }: RadarViewProps): ReactNode {
   const [scope, setScope] = useState<RadarScopeFilter>("workspace");
   const [harnessFilter, setHarnessFilter] = useState<RadarHarnessFilter>("all");
   const [internalStatusFilter, setInternalStatusFilter] =
     useState<RadarStatusFilter>("all");
+  const [groupBy, setGroupBy] = useState<RadarGroupBy>("priority");
+  const [timelineFilter, setTimelineFilter] = useState<TimelineEventFilter>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [visibleLimit, setVisibleLimit] = useState<number>(initialSessionLimit);
   const [internalSelectedSessionId, setInternalSelectedSessionId] = useState<string | null>(null);
@@ -754,6 +799,17 @@ export function RadarView({
   );
   const [diffRefreshCounter, setDiffRefreshCounter] = useState<number>(0);
   const [steerPrompt, setSteerPrompt] = useState<string>("");
+  const [sessionPrefs, setSessionPrefs] = useState<SessionPreferences>(() => readSessionPrefs());
+  const [selectedFleetIds, setSelectedFleetIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [showBroadcastBar, setShowBroadcastBar] = useState<boolean>(false);
+  const [broadcastPrompt, setBroadcastPrompt] = useState<string>("");
+  const [isBatchBusy, setIsBatchBusy] = useState<boolean>(false);
+  const steerInputRef = useRef<HTMLInputElement | null>(null);
+
+  const updateSessionPrefs = (nextPrefs: SessionPreferences): void => {
+    setSessionPrefs(nextPrefs);
+    writeSessionPrefs(nextPrefs);
+  };
 
   const selectedSessionId =
     controlledSelectedSessionId !== undefined
@@ -782,16 +838,23 @@ export function RadarView({
     );
   }
 
+  const pinnedSet = new Set(sessionPrefs.pinnedIds);
+  const mutedSet = new Set(sessionPrefs.mutedIds);
+
   const workspaceCount = radar.sessions.filter((session) => session.belongsToWorkspace).length;
   const scopedSessions =
     scope === "workspace"
       ? radar.sessions.filter((session) => session.belongsToWorkspace)
       : radar.sessions;
 
-  const waitingCount = scopedSessions.filter(
+  const mutedCount = scopedSessions.filter((session) => mutedSet.has(session.sessionId)).length;
+  const unmutedScopedSessions = scopedSessions.filter(
+    (session) => !mutedSet.has(session.sessionId),
+  );
+  const waitingCount = unmutedScopedSessions.filter(
     (session) => session.activityPhase === "waiting-input",
   ).length;
-  const activePhaseCount = scopedSessions.filter(
+  const activePhaseCount = unmutedScopedSessions.filter(
     (session) =>
       session.activityPhase === "running-tool" ||
       session.activityPhase === "thinking" ||
@@ -801,6 +864,14 @@ export function RadarView({
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredSessions = [...scopedSessions]
     .filter((session) => {
+      const isMuted = mutedSet.has(session.sessionId);
+      if (statusFilter === "muted") {
+        if (!isMuted) {
+          return false;
+        }
+      } else if (isMuted) {
+        return false;
+      }
       if (harnessFilter !== "all" && session.harness !== harnessFilter) {
         return false;
       }
@@ -830,7 +901,14 @@ export function RadarView({
         .toLowerCase();
       return haystack.includes(normalizedQuery);
     })
-    .sort(compareSessions);
+    .sort((left, right) => {
+      const leftPinned = pinnedSet.has(left.sessionId) ? 0 : 1;
+      const rightPinned = pinnedSet.has(right.sessionId) ? 0 : 1;
+      if (leftPinned !== rightPinned) {
+        return leftPinned - rightPinned;
+      }
+      return compareSessions(left, right);
+    });
 
   const visibleSessions = filteredSessions.slice(0, visibleLimit);
   const remainingCount = Math.max(0, filteredSessions.length - visibleSessions.length);
@@ -883,8 +961,20 @@ export function RadarView({
     setSelectedDiffFile(null);
     setFileDiffState(null);
     setDetailSubtab("timeline");
-    setSteerPrompt("");
-  }, [activeSessionID]);
+    if (!draftSteerPrompt) {
+      setSteerPrompt("");
+    }
+  }, [activeSessionID, draftSteerPrompt]);
+
+  useEffect(() => {
+    if (draftSteerPrompt && draftSteerPrompt !== "") {
+      setSteerPrompt(draftSteerPrompt);
+      onClearDraftSteerPrompt?.();
+      window.setTimeout(() => {
+        steerInputRef.current?.focus();
+      }, 0);
+    }
+  }, [draftSteerPrompt, onClearDraftSteerPrompt]);
 
   useEffect(() => {
     if (
@@ -919,6 +1009,13 @@ export function RadarView({
 
   const activeMetrics = activeSession ? sessionContextMetrics(activeSession) : null;
   const activePhase = activeSession ? activityPhaseBadge(activeSession) : null;
+  const activeHealth = activeSession
+    ? analyzeSessionHealth(
+        activeSession,
+        timelineState?.status === "success" ? timelineState.data : null,
+        Date.now(),
+      )
+    : null;
   const matchedTicket = activeSession
     ? findTicketForSession(activeSession, tickets, repos)
     : null;
@@ -948,7 +1045,89 @@ export function RadarView({
     ? { "--master-width": `${masterWidth}px` }
     : undefined;
 
+  const cliFleetSessions = filteredSessions.filter(
+    (session) => !(session.harness === "antigravity" && session.surface === "app"),
+  );
+  const selectedFleetTargets = cliFleetSessions.filter((session) =>
+    selectedFleetIds.has(session.sessionId),
+  );
+  const waitingCliSessions = cliFleetSessions.filter(
+    (session) => session.activityPhase === "waiting-input",
+  );
+  const highContextCliSessions = cliFleetSessions.filter(
+    (session) =>
+      session.contextWindow > 0 &&
+      session.contextTokens / session.contextWindow >= 0.75,
+  );
+  const broadcastTargets =
+    selectedFleetTargets.length > 0 ? selectedFleetTargets : waitingCliSessions;
+
+  const toggleFleetSelect = (sessionId: string): void => {
+    setSelectedFleetIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(sessionId)) {
+        next.delete(sessionId);
+      } else {
+        next.add(sessionId);
+      }
+      return next;
+    });
+  };
+
   if (viewMode === "fleet") {
+    const batchMenuItems: ActionMenuItem[] = [
+      {
+        id: "select-waiting",
+        label: `Select waiting (${waitingCliSessions.length})`,
+        disabled: waitingCliSessions.length === 0,
+        onSelect: () =>
+          setSelectedFleetIds(new Set(waitingCliSessions.map((session) => session.sessionId))),
+      },
+      {
+        id: "select-high-ctx",
+        label: `Select >75% context (${highContextCliSessions.length})`,
+        disabled: highContextCliSessions.length === 0,
+        onSelect: () =>
+          setSelectedFleetIds(
+            new Set(highContextCliSessions.map((session) => session.sessionId)),
+          ),
+      },
+    ];
+    if (onBatchSteerSessions || onSteerSession) {
+      batchMenuItems.push({
+        id: "broadcast",
+        label: "Broadcast prompt...",
+        disabled: broadcastTargets.length === 0,
+        onSelect: () => setShowBroadcastBar(true),
+      });
+    }
+    const compactTargets =
+      selectedFleetTargets.length > 0 ? selectedFleetTargets : highContextCliSessions;
+    if ((onBatchCompactSessions || onCompactSession) && compactTargets.length > 0) {
+      batchMenuItems.push({
+        id: "compact-batch",
+        label:
+          selectedFleetTargets.length > 0
+            ? `Compact selected (${selectedFleetTargets.length})`
+            : `Compact >75% (${highContextCliSessions.length})`,
+        disabled: isBatchBusy,
+        onSelect: () => {
+          setIsBatchBusy(true);
+          const runner = onBatchCompactSessions
+            ? Promise.resolve(onBatchCompactSessions(compactTargets))
+            : Promise.all(compactTargets.map((session) => onCompactSession?.(session)));
+          void runner.finally(() => setIsBatchBusy(false));
+        },
+      });
+    }
+    if (selectedFleetIds.size > 0) {
+      batchMenuItems.push({
+        id: "clear-fleet-selection",
+        label: "Clear selection",
+        onSelect: () => setSelectedFleetIds(new Set()),
+      });
+    }
+
     return (
       <section aria-labelledby="radar-heading" className="fleet-workspace">
         <div className="fleet-topbar">
@@ -967,6 +1146,11 @@ export function RadarView({
             </span>
           </div>
           <div className="filter-bar" style={{ margin: 0 }}>
+            <ActionMenu
+              label={selectedFleetIds.size > 0 ? `Batch (${selectedFleetIds.size})` : "Batch"}
+              ariaLabel="Batch fleet actions"
+              items={batchMenuItems}
+            />
             <select
               aria-label="Session scope"
               className="input-control select-control-compact"
@@ -991,11 +1175,79 @@ export function RadarView({
           </div>
         </div>
 
+        {showBroadcastBar ? (
+          <form
+            className="fleet-broadcast-bar"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const trimmed = broadcastPrompt.trim();
+              if (trimmed === "" || broadcastTargets.length === 0 || isBatchBusy) {
+                return;
+              }
+              setIsBatchBusy(true);
+              const runner = onBatchSteerSessions
+                ? Promise.resolve(onBatchSteerSessions(broadcastTargets, trimmed))
+                : Promise.all(broadcastTargets.map((session) => onSteerSession?.(session, trimmed)));
+              void runner.finally(() => {
+                setIsBatchBusy(false);
+                setBroadcastPrompt("");
+                setShowBroadcastBar(false);
+              });
+            }}
+          >
+            <select
+              aria-label="Broadcast preset"
+              className="input-control steer-preset-select"
+              value=""
+              disabled={isBatchBusy}
+              onChange={(event) => {
+                if (event.target.value !== "") {
+                  setBroadcastPrompt(event.target.value);
+                }
+              }}
+            >
+              <option value="">Quick prompt...</option>
+              {quickSteerPrompts.map((preset) => (
+                <option key={preset} value={preset}>
+                  {preset}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              aria-label="Broadcast prompt"
+              className="input-control"
+              style={{ flex: "1 1 220px", minWidth: 0 }}
+              placeholder={`Broadcast prompt to ${broadcastTargets.length} CLI session(s)...`}
+              value={broadcastPrompt}
+              disabled={isBatchBusy}
+              onChange={(event) => setBroadcastPrompt(event.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={broadcastPrompt.trim() === "" || broadcastTargets.length === 0 || isBatchBusy}
+            >
+              {isBatchBusy ? "Sending..." : `Send to ${broadcastTargets.length}`}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={isBatchBusy}
+              onClick={() => setShowBroadcastBar(false)}
+            >
+              Cancel
+            </button>
+          </form>
+        ) : null}
+
         <FleetBoardView
           sessions={filteredSessions}
           tickets={tickets}
           repos={repos}
           compactingSessionId={compactingSessionId}
+          selectedIds={selectedFleetIds}
+          onToggleSelectSession={toggleFleetSelect}
           onSelectSession={(sessionId) => {
             selectSession(sessionId);
             setViewMode("sessions");
@@ -1007,6 +1259,86 @@ export function RadarView({
       </section>
     );
   }
+
+  const groupedSessions: readonly { readonly heading: string | null; readonly sessions: readonly AgentSession[] }[] =
+    (() => {
+      if (visibleSessions.length === 0) {
+        return [];
+      }
+      if (groupBy === "priority") {
+        const pinnedItems = visibleSessions.filter((session) => pinnedSet.has(session.sessionId));
+        const restItems = visibleSessions.filter((session) => !pinnedSet.has(session.sessionId));
+        if (pinnedItems.length === 0) {
+          return [{ heading: null, sessions: restItems }];
+        }
+        const groups: { readonly heading: string | null; readonly sessions: readonly AgentSession[] }[] = [
+          { heading: `Pinned (${pinnedItems.length})`, sessions: pinnedItems },
+        ];
+        if (restItems.length > 0) {
+          groups.push({ heading: `Recent (${restItems.length})`, sessions: restItems });
+        }
+        return groups;
+      }
+      const bucketMap = new Map<string, AgentSession[]>();
+      for (const session of visibleSessions) {
+        const key =
+          groupBy === "repo"
+            ? session.matchedRepo || "External"
+            : formatHarnessChip(session);
+        const list = bucketMap.get(key) ?? [];
+        list.push(session);
+        bucketMap.set(key, list);
+      }
+      return Array.from(bucketMap.entries()).map(([heading, items]) => ({
+        heading: `${heading} (${items.length})`,
+        sessions: items,
+      }));
+    })();
+
+  const renderSessionOption = (session: AgentSession): ReactNode => {
+    const isSelected = activeSession?.sessionId === session.sessionId;
+    const isPinned = pinnedSet.has(session.sessionId);
+    const age = formatRelativeAge(session.lastActivityAt);
+    const metrics = sessionContextMetrics(session);
+    return (
+      <button
+        key={session.sessionId}
+        type="button"
+        role="option"
+        aria-selected={isSelected}
+        className={isSelected ? "master-item master-item-active" : "master-item"}
+        onClick={() => selectSession(session.sessionId)}
+      >
+        <div className="master-item-top">
+          <span className="master-item-left-meta">
+            <span className={`status-dot status-dot-${sessionDotTone(session)}`} />
+            <span className="code-chip">{formatCompactHarnessChip(session)}</span>
+            {session.matchedRepo ? (
+              <span className="master-item-repo-label">{session.matchedRepo}</span>
+            ) : (
+              <span>{session.shortId}</span>
+            )}
+          </span>
+          <span>
+            {isPinned ? "★ " : ""}
+            {session.estimatedCostUsd && session.estimatedCostUsd >= 0.01
+              ? `$${session.estimatedCostUsd.toFixed(2)} · `
+              : ""}
+            {metrics.effectiveLimit > 0 ? `${metrics.pct}% · ` : ""}
+            {age}
+          </span>
+        </div>
+        <div className="master-item-title">{session.title}</div>
+        {session.lastSnippet ? (
+          <p className="master-item-snippet">
+            <InlineMarkdown text={session.lastSnippet} />
+          </p>
+        ) : session.branch ? (
+          <p className="master-item-snippet">{session.branch}</p>
+        ) : null}
+      </button>
+    );
+  };
 
   return (
     <section aria-labelledby="radar-heading" className="split-workspace" style={splitStyle}>
@@ -1053,15 +1385,26 @@ export function RadarView({
           <div className="compact-select-grid">
             <select
               aria-label="Session scope"
-              className="input-control select-control-compact compact-select-span-2"
+              className="input-control select-control-compact"
               value={scope}
               onChange={(event) => {
                 setScope(parseScope(event.target.value));
                 setVisibleLimit(initialSessionLimit);
               }}
             >
-              <option value="workspace">This workspace ({workspaceCount})</option>
-              <option value="all">All machine sessions ({radar.sessions.length})</option>
+              <option value="workspace">Workspace ({workspaceCount})</option>
+              <option value="all">All machine ({radar.sessions.length})</option>
+            </select>
+
+            <select
+              aria-label="Group sessions"
+              className="input-control select-control-compact"
+              value={groupBy}
+              onChange={(event) => setGroupBy(parseGroupBy(event.target.value))}
+            >
+              <option value="priority">Group: Priority</option>
+              <option value="repo">Group: Repo</option>
+              <option value="harness">Group: Harness</option>
             </select>
 
             <select
@@ -1091,6 +1434,7 @@ export function RadarView({
               <option value="all">All phases</option>
               <option value="waiting">Waiting ({waitingCount})</option>
               <option value="active">Running / Active ({activePhaseCount})</option>
+              <option value="muted">Muted ({mutedCount})</option>
             </select>
           </div>
         </div>
@@ -1101,47 +1445,14 @@ export function RadarView({
               No matching sessions in this scope.
             </p>
           ) : (
-            visibleSessions.map((session) => {
-              const isSelected = activeSession?.sessionId === session.sessionId;
-              const age = formatRelativeAge(session.lastActivityAt);
-              const metrics = sessionContextMetrics(session);
-              return (
-                <button
-                  key={session.sessionId}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  className={
-                    isSelected ? "master-item master-item-active" : "master-item"
-                  }
-                  onClick={() => selectSession(session.sessionId)}
-                >
-                  <div className="master-item-top">
-                    <span className="master-item-left-meta">
-                      <span className={`status-dot status-dot-${sessionDotTone(session)}`} />
-                      <span className="code-chip">{formatCompactHarnessChip(session)}</span>
-                      {session.matchedRepo ? (
-                        <span className="master-item-repo-label">{session.matchedRepo}</span>
-                      ) : (
-                        <span>{session.shortId}</span>
-                      )}
-                    </span>
-                    <span>
-                      {metrics.effectiveLimit > 0 ? `${metrics.pct}% · ` : ""}
-                      {age}
-                    </span>
-                  </div>
-                  <div className="master-item-title">{session.title}</div>
-                  {session.lastSnippet ? (
-                    <p className="master-item-snippet">
-                      <InlineMarkdown text={session.lastSnippet} />
-                    </p>
-                  ) : session.branch ? (
-                    <p className="master-item-snippet">{session.branch}</p>
-                  ) : null}
-                </button>
-              );
-            })
+            groupedSessions.map((group, groupIdx) => (
+              <div key={group.heading ?? `grp-${groupIdx}`} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                {group.heading ? (
+                  <div className="master-group-heading">{group.heading}</div>
+                ) : null}
+                {group.sessions.map(renderSessionOption)}
+              </div>
+            ))
           )}
 
           {remainingCount > 0 ? (
@@ -1195,7 +1506,15 @@ export function RadarView({
                         </span>
                       </Tooltip>
                     ) : null}
+                    {activeHealth ? (
+                      <Tooltip content={activeHealth.detail}>
+                        <span className="stamp stamp-hold">{activeHealth.label}</span>
+                      </Tooltip>
+                    ) : null}
                     <CacheCountdown session={activeSession} />
+                    {activeSession.estimatedCostUsd && activeSession.estimatedCostUsd > 0 ? (
+                      <span className="code-chip">~${activeSession.estimatedCostUsd.toFixed(2)}</span>
+                    ) : null}
                   </div>
                   <h3 className="detail-title">{activeSession.title}</h3>
                 </div>
@@ -1257,6 +1576,27 @@ export function RadarView({
                             },
                           ]
                         : []),
+                      {
+                        id: "pin-session",
+                        label: pinnedSet.has(activeSession.sessionId)
+                          ? "Unpin session"
+                          : "Pin session",
+                        active: pinnedSet.has(activeSession.sessionId),
+                        onSelect: () =>
+                          updateSessionPrefs(
+                            togglePinnedSession(sessionPrefs, activeSession.sessionId),
+                          ),
+                      },
+                      {
+                        id: "mute-session",
+                        label: mutedSet.has(activeSession.sessionId)
+                          ? "Unmute session"
+                          : "Mute session",
+                        onSelect: () =>
+                          updateSessionPrefs(
+                            toggleMutedSession(sessionPrefs, activeSession.sessionId),
+                          ),
+                      },
                     ]}
                   />
                 </div>
@@ -1361,6 +1701,7 @@ export function RadarView({
                     ))}
                   </select>
                   <input
+                    ref={steerInputRef}
                     type="text"
                     aria-label="Follow-up prompt"
                     className="input-control"
@@ -1373,6 +1714,12 @@ export function RadarView({
                     value={steerPrompt}
                     disabled={isSteering}
                     onChange={(event) => setSteerPrompt(event.target.value)}
+                    onKeyDown={(event) => {
+                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                        event.preventDefault();
+                        event.currentTarget.form?.requestSubmit();
+                      }
+                    }}
                   />
                   {isActiveDesktopApp ? (
                     <button
@@ -1421,9 +1768,21 @@ export function RadarView({
                     ) : null}
                   </div>
                   {detailSubtab === "timeline" && timelineState?.status === "success" ? (
-                    <span className="ledger-row-note" style={{ margin: 0 }}>
-                      {timelineState.data.events.length} recent event(s)
-                    </span>
+                    <div className="filter-bar" style={{ margin: 0 }}>
+                      <select
+                        aria-label="Timeline filter"
+                        className="input-control select-control-compact"
+                        value={timelineFilter}
+                        onChange={(event) =>
+                          setTimelineFilter(parseTimelineFilter(event.target.value))
+                        }
+                      >
+                        <option value="all">All events ({timelineState.data.events.length})</option>
+                        <option value="tool">Tools only</option>
+                        <option value="error">Errors only</option>
+                        <option value="message">Messages</option>
+                      </select>
+                    </div>
                   ) : detailSubtab === "diff" ? (
                     <button
                       type="button"
@@ -1434,6 +1793,14 @@ export function RadarView({
                     </button>
                   ) : null}
                 </div>
+
+                {detailSubtab === "timeline" && activeHealth ? (
+                  <div className="compact-error-banner" role="status" style={{ marginBottom: "10px" }}>
+                    <span>
+                      <strong>{activeHealth.label}:</strong> {activeHealth.detail}
+                    </span>
+                  </div>
+                ) : null}
 
                 {detailSubtab === "diff" ? (
                   !inspectState || inspectState.status === "loading" ? (
@@ -1489,12 +1856,20 @@ export function RadarView({
                             diff={fileDiffState.data.diff}
                             filePath={fileDiffState.data.file}
                             truncated={fileDiffState.data.truncated}
+                            onCommentLine={(lineRef: DiffLineReference) => {
+                              setSteerPrompt(`Review \`${lineRef.file}:${lineRef.line}\`: `);
+                              steerInputRef.current?.focus();
+                            }}
                           />
                         )
                       ) : (
                         <DiffViewer
                           diff={inspectState.data.diff}
                           truncated={inspectState.data.diffTruncated}
+                          onCommentLine={(lineRef: DiffLineReference) => {
+                            setSteerPrompt(`Review \`${lineRef.file}:${lineRef.line}\`: `);
+                            steerInputRef.current?.focus();
+                          }}
                         />
                       )}
                     </div>
@@ -1507,49 +1882,61 @@ export function RadarView({
                   <p className="ledger-row-note" style={{ margin: 0, color: "var(--hold)" }}>
                     {timelineState.message}
                   </p>
-                ) : timelineState.data.events.length === 0 ? (
-                  <p className="ledger-row-note" style={{ margin: 0 }}>
-                    No turns or tool calls recorded yet.
-                  </p>
-                ) : (
-                  <div className="timeline-list">
-                    {timelineState.data.events.map((eventItem, index) => (
-                      <div
-                        key={`${eventItem.kind}-${eventItem.at}-${index}`}
-                        className="timeline-item"
-                      >
-                        <div className="timeline-item-main">
-                          <div className="timeline-item-top">
-                            <span className={`timeline-kind timeline-kind-${eventItem.kind}`}>
-                              {eventItem.kind.toUpperCase()}
-                            </span>
-                            {eventItem.toolName ? (
-                              <span className="code-chip">{eventItem.toolName}</span>
-                            ) : null}
-                            {eventItem.target ? (
-                              <span className="code-chip">{eventItem.target}</span>
-                            ) : null}
-                            {eventItem.tokens && eventItem.tokens > 0 ? (
-                              <span className="ledger-row-note" style={{ margin: 0 }}>
-                                {formatTokens(eventItem.tokens)} ctx
+                ) : (() => {
+                    const filteredEvents = timelineState.data.events.filter((eventItem) => {
+                      if (timelineFilter === "all") return true;
+                      if (timelineFilter === "message") {
+                        return eventItem.kind === "user" || eventItem.kind === "assistant";
+                      }
+                      return eventItem.kind === timelineFilter;
+                    });
+                    if (filteredEvents.length === 0) {
+                      return (
+                        <p className="ledger-row-note" style={{ margin: 0 }}>
+                          No matching turns or tool calls recorded yet.
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="timeline-list">
+                        {filteredEvents.map((eventItem, index) => (
+                          <div
+                            key={`${eventItem.kind}-${eventItem.at}-${index}`}
+                            className="timeline-item"
+                          >
+                            <div className="timeline-item-main">
+                              <div className="timeline-item-top">
+                                <span className={`timeline-kind timeline-kind-${eventItem.kind}`}>
+                                  {eventItem.kind.toUpperCase()}
+                                </span>
+                                {eventItem.toolName ? (
+                                  <span className="code-chip">{eventItem.toolName}</span>
+                                ) : null}
+                                {eventItem.target ? (
+                                  <span className="code-chip">{eventItem.target}</span>
+                                ) : null}
+                                {eventItem.tokens && eventItem.tokens > 0 ? (
+                                  <span className="ledger-row-note" style={{ margin: 0 }}>
+                                    {formatTokens(eventItem.tokens)} ctx
+                                  </span>
+                                ) : null}
+                              </div>
+                              {eventItem.summary ? (
+                                <p className="timeline-summary">
+                                  <InlineMarkdown text={eventItem.summary} />
+                                </p>
+                              ) : null}
+                            </div>
+                            {eventItem.at ? (
+                              <span className="timeline-item-age">
+                                {formatRelativeAge(eventItem.at)}
                               </span>
                             ) : null}
                           </div>
-                          {eventItem.summary ? (
-                            <p className="timeline-summary">
-                              <InlineMarkdown text={eventItem.summary} />
-                            </p>
-                          ) : null}
-                        </div>
-                        {eventItem.at ? (
-                          <span className="timeline-item-age">
-                            {formatRelativeAge(eventItem.at)}
-                          </span>
-                        ) : null}
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                )}
+                    );
+                  })()}
               </div>
             ) : null}
           </div>

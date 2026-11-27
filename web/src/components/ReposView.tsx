@@ -13,7 +13,7 @@ import type {
   WorktreeStatus,
 } from "../domain/types";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
-import { DiffViewer } from "./DiffViewer";
+import { DiffViewer, type DiffLineReference } from "./DiffViewer";
 import { InlineMarkdown } from "./MarkdownPreview";
 import { ResizeHandle } from "./ResizeHandle";
 import { Tooltip } from "./Tooltip";
@@ -38,6 +38,8 @@ interface ReposViewProps {
   readonly onGitFetch: (repoName: string) => void;
   readonly onRemoveWorktree: (repoName: string, worktreePath: string) => void;
   readonly onInspectSession?: (sessionId: string) => void;
+  readonly onSteerSessionWithDraft?: (sessionId: string, prompt: string) => void;
+  readonly onCopyText?: (text: string, message: string) => void;
 }
 
 function normalizePathKey(rawPath: string): string {
@@ -126,6 +128,8 @@ export function ReposView({
   onGitFetch,
   onRemoveWorktree,
   onInspectSession,
+  onSteerSessionWithDraft,
+  onCopyText,
 }: ReposViewProps): ReactNode {
   const [filterMode, setFilterMode] = useState<RepoFilterMode>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -746,8 +750,27 @@ export function ReposView({
                     ) : (
                       <DiffViewer
                         diff={activeDiffText}
+                        filePath={selectedFile ?? undefined}
                         truncated={activeDiffTruncated}
                         emptyMessage="No diff lines to display for this working tree."
+                        onCommentLine={(lineRef: DiffLineReference) => {
+                          const targetSessions = findPathSessions(
+                            activeTarget.path,
+                            activeTarget.repo.name,
+                            activeTarget.kind === "repo",
+                            radar,
+                          );
+                          const primary = targetSessions[0];
+                          const draftText = `Review \`${lineRef.file}:${lineRef.line}\`: `;
+                          if (primary && onSteerSessionWithDraft) {
+                            onSteerSessionWithDraft(primary.sessionId, draftText);
+                            return;
+                          }
+                          onCopyText?.(
+                            `${lineRef.file}:${lineRef.line}`,
+                            `Copied ${lineRef.file}:${lineRef.line}`,
+                          );
+                        }}
                       />
                     )}
                   </div>

@@ -2843,3 +2843,132 @@ a {
   font-size: 0.8rem;
   padding: 6px 8px;
 }
+
+.master-group-heading {
+  padding: 6px 8px 2px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.diff-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.diff-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 100%;
+}
+
+.diff-gutter {
+  flex: 0 0 42px;
+  width: 42px;
+  padding: 0 6px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+  user-select: none;
+  border-right: 1px solid var(--rule);
+  opacity: 0.8;
+}
+
+.diff-gutter-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--rule);
+  cursor: pointer;
+}
+
+.diff-gutter-btn:hover {
+  color: var(--accent);
+  background-color: var(--accent-soft);
+  opacity: 1;
+}
+
+.diff-row .diff-line {
+  flex: 1 1 auto;
+}
+
+.diff-split-table {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.48;
+  min-width: 680px;
+}
+
+.diff-split-banner {
+  border-bottom: 1px solid var(--rule);
+}
+
+.diff-split-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid color-mix(in srgb, var(--rule) 55%, transparent);
+}
+
+.diff-split-cell {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border-right: 1px solid var(--rule);
+}
+
+.diff-split-cell:last-child {
+  border-right: none;
+}
+
+.diff-split-cell .diff-line {
+  flex: 1 1 auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-line-empty {
+  background-color: var(--sheet-subtle);
+}
+
+.fleet-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.fleet-card-select {
+  margin-top: 2px;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.fleet-broadcast-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  background-color: var(--card-bg);
+}
+
+.digest-modal {
+  max-width: 740px;
+}
+
+.digest-modal-body {
+  margin-top: 14px;
+  max-height: 66vh;
+  overflow-y: auto;
+}

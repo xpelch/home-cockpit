@@ -32,6 +32,7 @@ interface NeedsYouViewProps {
   readonly onCopyTicketPrompt: (ticket: Ticket) => void;
   readonly onArchiveItem: (kind: "ticket" | "handoff", itemId: string) => void;
   readonly onSaveDecision: (input: SaveDecisionInput) => void;
+  readonly onFixFailingCI?: (ticket: Ticket) => void;
   readonly onGoToSweep: () => void;
   readonly onGoToRadar: () => void;
   readonly onGoToTickets?: () => void;
@@ -282,6 +283,7 @@ export function NeedsYouView({
   onCopyTicketPrompt,
   onArchiveItem,
   onSaveDecision,
+  onFixFailingCI,
   onGoToSweep,
   onGoToRadar,
   onGoToTickets,
@@ -413,6 +415,15 @@ export function NeedsYouView({
                 label: "Copy resume prompt",
                 onSelect: () => onCopyTicketPrompt(ticket),
               },
+              ...(ticket.matchedPr?.checks === "fail" && onFixFailingCI
+                ? [
+                    {
+                      id: "fix-ci",
+                      label: "Fix failing CI with agent",
+                      onSelect: () => onFixFailingCI(ticket),
+                    },
+                  ]
+                : []),
               {
                 id: "vscode",
                 label: "Open in VS Code",

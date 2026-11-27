@@ -190,6 +190,8 @@ export interface AgentSession {
   readonly activityPhase?: ActivityPhase;
   readonly activeTool?: string;
   readonly lastSnippet?: string;
+  readonly estimatedCostUsd?: number;
+  readonly cacheHitRatio?: number;
   readonly resumeCommand: string;
 }
 
@@ -254,6 +256,19 @@ export interface ModelTelemetry {
   readonly cacheSavingsUsd: number;
 }
 
+export interface RepoTelemetry {
+  readonly repo: string;
+  readonly sessionsCount: number;
+  readonly inputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly outputTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly cacheSavingsUsd: number;
+  readonly cacheHitRatio: number;
+}
+
 export interface SessionCostSummary {
   readonly harness: "claude" | "codex" | "antigravity";
   readonly surface?: "cli" | "app";
@@ -270,12 +285,14 @@ export interface SessionCostSummary {
   readonly totalTokens: number;
   readonly estimatedCostUsd: number;
   readonly cacheSavingsUsd: number;
+  readonly cacheHitRatio: number;
   readonly lastActivityAt: string;
 }
 
 export interface TelemetrySnapshot {
   readonly days: number;
   readonly totalCostUsd: number;
+  readonly dailyBurnRateUsd: number;
   readonly totalCacheSavingsUsd: number;
   readonly cacheHitRatio: number;
   readonly totalInputTokens: number;
@@ -287,8 +304,13 @@ export interface TelemetrySnapshot {
   readonly daily: readonly DailyTelemetry[];
   readonly byHarness: readonly HarnessTelemetry[];
   readonly byModel: readonly ModelTelemetry[];
+  readonly byRepo: readonly RepoTelemetry[];
   readonly topSessions: readonly SessionCostSummary[];
   readonly generatedAt: string;
+}
+
+export interface SaveNoteResult {
+  readonly path: string;
 }
 
 export interface WorktreeStatus {

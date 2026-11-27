@@ -886,7 +886,37 @@ func TestServer_RadarTelemetry(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode telemetry: %v", err)
 	}
-	if payload.Days != 7 || len(payload.Daily) != 7 || payload.SessionsCount == 0 || payload.TotalCostUSD <= 0 {
+	if payload.Days != 7 || len(payload.Daily) != 7 || payload.SessionsCount == 0 || payload.TotalCostUSD <= 0 || len(payload.ByRepo) == 0 {
 		t.Fatalf("unexpected telemetry payload: %+v", payload)
+	}
+}
+
+func TestServer_SaveNote(t *testing.T) {
+	srv, _, homeRoot, _ := newTestServer(t)
+
+	unauthRec := httptest.NewRecorder()
+	srv.ServeHTTP(unauthRec, authedPost("/api/actions/save-note", `{"filename":"2026-11-27-daily-digest.md","content":"# Digest\n"}`, "wrong-token"))
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on bad token, got %d", unauthRec.Code)
+	}
+
+	traversalRec := httptest.NewRecorder()
+	srv.ServeHTTP(traversalRec, authedPost("/api/actions/save-note", `{"filename":"../evil.md","content":"# Nope"}`, "test-session-token"))
+	if traversalRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on path traversal filename, got %d (%s)", traversalRec.Code, traversalRec.Body.String())
+	}
+
+	okRec := httptest.NewRecorder()
+	srv.ServeHTTP(okRec, authedPost("/api/actions/save-note", `{"filename":"2026-11-27-daily-digest.md","content":"# Daily Digest\n\nAll green.\n"}`, "test-session-token"))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on save-note, got %d (%s)", okRec.Code, okRec.Body.String())
+	}
+
+	written, err := os.ReadFile(filepath.Join(homeRoot, "notes", "2026-11-27-daily-digest.md"))
+	if err != nil {
+		t.Fatalf("read saved note: %v", err)
+	}
+	if !strings.Contains(string(written), "# Daily Digest") {
+		t.Fatalf("unexpected saved note contents: %s", string(written))
 	}
 }

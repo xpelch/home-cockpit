@@ -79,6 +79,20 @@ type ModelTelemetry struct {
 	CacheSavingsUSD  float64 `json:"cacheSavingsUsd"`
 }
 
+// RepoTelemetry summarizes token and spend metrics grouped by repository name.
+type RepoTelemetry struct {
+	Repo                string  `json:"repo"`
+	SessionsCount       int     `json:"sessionsCount"`
+	InputTokens         int64   `json:"inputTokens"`
+	CacheReadTokens     int64   `json:"cacheReadTokens"`
+	CacheCreationTokens int64   `json:"cacheCreationTokens"`
+	OutputTokens        int64   `json:"outputTokens"`
+	TotalTokens         int64   `json:"totalTokens"`
+	EstimatedCostUSD    float64 `json:"estimatedCostUsd"`
+	CacheSavingsUSD     float64 `json:"cacheSavingsUsd"`
+	CacheHitRatio       float64 `json:"cacheHitRatio"`
+}
+
 // SessionCostSummary reports estimated spend and cache efficiency for a single session.
 type SessionCostSummary struct {
 	Harness             string    `json:"harness"`
@@ -96,6 +110,7 @@ type SessionCostSummary struct {
 	TotalTokens         int64     `json:"totalTokens"`
 	EstimatedCostUSD    float64   `json:"estimatedCostUsd"`
 	CacheSavingsUSD     float64   `json:"cacheSavingsUsd"`
+	CacheHitRatio       float64   `json:"cacheHitRatio"`
 	LastActivityAt      time.Time `json:"lastActivityAt"`
 }
 
@@ -103,6 +118,7 @@ type SessionCostSummary struct {
 type TelemetrySnapshot struct {
 	Days               int                  `json:"days"`
 	TotalCostUSD       float64              `json:"totalCostUsd"`
+	DailyBurnRateUSD   float64              `json:"dailyBurnRateUsd"`
 	TotalCacheSavings  float64              `json:"totalCacheSavingsUsd"`
 	CacheHitRatio      float64              `json:"cacheHitRatio"`
 	TotalInputTokens   int64                `json:"totalInputTokens"`
@@ -114,6 +130,7 @@ type TelemetrySnapshot struct {
 	Daily              []DailyTelemetry     `json:"daily"`
 	ByHarness          []HarnessTelemetry   `json:"byHarness"`
 	ByModel            []ModelTelemetry     `json:"byModel"`
+	ByRepo             []RepoTelemetry      `json:"byRepo"`
 	TopSessions        []SessionCostSummary `json:"topSessions"`
 	GeneratedAt        time.Time            `json:"generatedAt"`
 }
@@ -203,6 +220,7 @@ func (scanner *Scanner) ComputeTelemetry(
 		Daily:       make([]DailyTelemetry, 0, days),
 		ByHarness:   []HarnessTelemetry{},
 		ByModel:     []ModelTelemetry{},
+		ByRepo:      []RepoTelemetry{},
 		TopSessions: []SessionCostSummary{},
 		GeneratedAt: now,
 	}
@@ -225,6 +243,7 @@ func (scanner *Scanner) ComputeTelemetry(
 
 	harnessMap := make(map[string]*HarnessTelemetry)
 	modelMap := make(map[string]*ModelTelemetry)
+	repoMap := make(map[string]*RepoTelemetry)
 	summaries := make([]SessionCostSummary, 0, len(parsedSessions))
 
 	for _, record := range parsedSessions {
@@ -298,6 +317,30 @@ func (scanner *Scanner) ComputeTelemetry(
 		modelAgg.EstimatedCostUSD += record.costUSD
 		modelAgg.CacheSavingsUSD += record.cacheSavingsUSD
 
+		repoKey := strings.TrimSpace(matchedRepo)
+		if repoKey == "" {
+			repoKey = "external"
+		}
+		repoAgg, ok := repoMap[repoKey]
+		if !ok {
+			repoAgg = &RepoTelemetry{Repo: repoKey}
+			repoMap[repoKey] = repoAgg
+		}
+		repoAgg.SessionsCount++
+		repoAgg.InputTokens += record.inputTokens
+		repoAgg.CacheReadTokens += record.cacheReadTokens
+		repoAgg.CacheCreationTokens += record.cacheCreationTokens
+		repoAgg.OutputTokens += record.outputTokens
+		repoAgg.TotalTokens += totalTok
+		repoAgg.EstimatedCostUSD += record.costUSD
+		repoAgg.CacheSavingsUSD += record.cacheSavingsUSD
+
+		sessionCacheRatio := computeCacheHitRatio(
+			record.inputTokens,
+			record.cacheReadTokens,
+			record.cacheCreationTokens,
+		)
+
 		summaries = append(summaries, SessionCostSummary{
 			Harness:             record.harness,
 			Surface:             record.surface,
@@ -314,8 +357,13 @@ func (scanner *Scanner) ComputeTelemetry(
 			TotalTokens:         totalTok,
 			EstimatedCostUSD:    record.costUSD,
 			CacheSavingsUSD:     record.cacheSavingsUSD,
+			CacheHitRatio:       sessionCacheRatio,
 			LastActivityAt:      record.lastActivityAt,
 		})
+	}
+
+	if days > 0 {
+		snapshot.DailyBurnRateUSD = snapshot.TotalCostUSD / float64(days)
 	}
 
 	snapshot.CacheHitRatio = computeCacheHitRatio(
@@ -346,6 +394,21 @@ func (scanner *Scanner) ComputeTelemetry(
 	}
 	sort.Slice(snapshot.ByModel, func(left int, right int) bool {
 		return snapshot.ByModel[left].EstimatedCostUSD > snapshot.ByModel[right].EstimatedCostUSD
+	})
+
+	for _, repoAgg := range repoMap {
+		repoAgg.CacheHitRatio = computeCacheHitRatio(
+			repoAgg.InputTokens,
+			repoAgg.CacheReadTokens,
+			repoAgg.CacheCreationTokens,
+		)
+		snapshot.ByRepo = append(snapshot.ByRepo, *repoAgg)
+	}
+	sort.Slice(snapshot.ByRepo, func(left int, right int) bool {
+		if snapshot.ByRepo[left].EstimatedCostUSD != snapshot.ByRepo[right].EstimatedCostUSD {
+			return snapshot.ByRepo[left].EstimatedCostUSD > snapshot.ByRepo[right].EstimatedCostUSD
+		}
+		return snapshot.ByRepo[left].TotalTokens > snapshot.ByRepo[right].TotalTokens
 	})
 
 	sort.Slice(summaries, func(left int, right int) bool {

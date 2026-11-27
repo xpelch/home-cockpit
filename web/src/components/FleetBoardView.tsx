@@ -9,6 +9,8 @@ interface FleetBoardViewProps {
   readonly tickets?: readonly Ticket[];
   readonly repos?: readonly RepoStatus[];
   readonly compactingSessionId?: string | null;
+  readonly selectedIds?: ReadonlySet<string>;
+  readonly onToggleSelectSession?: (sessionId: string) => void;
   readonly onSelectSession: (sessionId: string) => void;
   readonly onOpenTicket?: (ticketKey: string) => void;
   readonly onOpenTerminal?: (input: OpenTerminalInput) => void;
@@ -59,6 +61,8 @@ export function FleetBoardView({
   tickets = [],
   repos = [],
   compactingSessionId,
+  selectedIds,
+  onToggleSelectSession,
   onSelectSession,
   onOpenTicket,
   onOpenTerminal,
@@ -151,12 +155,23 @@ export function FleetBoardView({
 
                 return (
                   <article key={session.sessionId} className="fleet-card">
-                    <div className="ledger-row-meta" style={{ marginBottom: "4px" }}>
-                      <span className="code-chip">{formatHarnessLabel(session)}</span>
-                      {session.matchedRepo ? (
-                        <span className="code-chip">{session.matchedRepo}</span>
+                    <div className="fleet-card-top">
+                      <div className="ledger-row-meta" style={{ marginBottom: 0 }}>
+                        <span className="code-chip">{formatHarnessLabel(session)}</span>
+                        {session.matchedRepo ? (
+                          <span className="code-chip">{session.matchedRepo}</span>
+                        ) : null}
+                        {session.branch ? <span className="code-chip">{session.branch}</span> : null}
+                      </div>
+                      {onToggleSelectSession && !isDesktopApp ? (
+                        <input
+                          type="checkbox"
+                          className="fleet-card-select"
+                          aria-label={`Select ${session.title}`}
+                          checked={selectedIds?.has(session.sessionId) ?? false}
+                          onChange={() => onToggleSelectSession(session.sessionId)}
+                        />
                       ) : null}
-                      {session.branch ? <span className="code-chip">{session.branch}</span> : null}
                     </div>
 
                     <button

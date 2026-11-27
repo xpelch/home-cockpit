@@ -11,6 +11,7 @@ import type {
   PRDetails,
   RadarSnapshot,
   SaveDecisionInput,
+  SaveNoteResult,
   SessionTimeline,
   Snapshot,
   SpawnLaneInput,
@@ -33,6 +34,7 @@ import {
   parseFolderPickResult,
   parsePRDetails,
   parseRadarSnapshot,
+  parseSaveNoteResult,
   parseSessionTimeline,
   parseSnapshot,
   parseSpawnLaneResult,
@@ -69,6 +71,7 @@ export interface CockpitClient {
   removeWorktree(repoName: string, worktreePath: string): Promise<void>;
   runSweep(items: readonly SweepItemInput[]): Promise<SweepResult>;
   saveDecision(input: SaveDecisionInput): Promise<DecisionGroup>;
+  saveNote(filename: string, content: string): Promise<SaveNoteResult>;
   switchWorkspace(path: string): Promise<WorkspaceEntry>;
   pickWorkspaceFolder(): Promise<FolderPickResult>;
 }
@@ -266,6 +269,11 @@ export function createCockpitClient(): CockpitClient {
     async saveDecision(input: SaveDecisionInput): Promise<DecisionGroup> {
       const payload = await postAuthorizedJson("/api/actions/decide", input);
       return parseDecisionGroup(payload);
+    },
+
+    async saveNote(filename: string, content: string): Promise<SaveNoteResult> {
+      const payload = await postAuthorizedJson("/api/actions/save-note", { filename, content });
+      return parseSaveNoteResult(payload);
     },
 
     async switchWorkspace(path: string): Promise<WorkspaceEntry> {
