@@ -1,4 +1,11 @@
-export type ActiveTab = "needs-you" | "radar" | "sweep" | "tickets" | "repos" | "archive";
+export type ActiveTab =
+  | "needs-you"
+  | "radar"
+  | "sweep"
+  | "tickets"
+  | "repos"
+  | "archive"
+  | "telemetry";
 
 export type TicketStage =
   | "explain"
@@ -120,6 +127,20 @@ export interface CompactSessionResult {
   readonly output: string;
 }
 
+export interface SteerSessionInput {
+  readonly harness: "claude" | "codex" | "antigravity";
+  readonly surface?: "cli" | "app";
+  readonly sessionId: string;
+  readonly path?: string;
+  readonly prompt: string;
+}
+
+export interface SteerSessionResult {
+  readonly sent: boolean;
+  readonly sessionId: string;
+  readonly output: string;
+}
+
 export interface AutoCompactInput {
   readonly harness: "claude" | "codex" | "antigravity";
   readonly percent: number;
@@ -195,6 +216,79 @@ export interface SessionTimeline {
   readonly sessionId: string;
   readonly surface?: "cli" | "app";
   readonly events: readonly SessionEvent[];
+}
+
+export interface DailyTelemetry {
+  readonly date: string;
+  readonly claudeCostUsd: number;
+  readonly codexCostUsd: number;
+  readonly antigravityCostUsd: number;
+  readonly totalCostUsd: number;
+  readonly cacheSavingsUsd: number;
+  readonly inputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly outputTokens: number;
+  readonly sessionsCount: number;
+}
+
+export interface HarnessTelemetry {
+  readonly harness: "claude" | "codex" | "antigravity";
+  readonly sessionsCount: number;
+  readonly inputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly outputTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly cacheSavingsUsd: number;
+  readonly cacheHitRatio: number;
+}
+
+export interface ModelTelemetry {
+  readonly harness: "claude" | "codex" | "antigravity";
+  readonly model: string;
+  readonly sessionsCount: number;
+  readonly totalTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly cacheSavingsUsd: number;
+}
+
+export interface SessionCostSummary {
+  readonly harness: "claude" | "codex" | "antigravity";
+  readonly surface?: "cli" | "app";
+  readonly sessionId: string;
+  readonly shortId: string;
+  readonly title: string;
+  readonly matchedRepo?: string;
+  readonly belongsToWorkspace: boolean;
+  readonly model?: string;
+  readonly inputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly outputTokens: number;
+  readonly totalTokens: number;
+  readonly estimatedCostUsd: number;
+  readonly cacheSavingsUsd: number;
+  readonly lastActivityAt: string;
+}
+
+export interface TelemetrySnapshot {
+  readonly days: number;
+  readonly totalCostUsd: number;
+  readonly totalCacheSavingsUsd: number;
+  readonly cacheHitRatio: number;
+  readonly totalInputTokens: number;
+  readonly totalCacheReadTokens: number;
+  readonly totalCacheCreationTokens: number;
+  readonly totalOutputTokens: number;
+  readonly totalTokens: number;
+  readonly sessionsCount: number;
+  readonly daily: readonly DailyTelemetry[];
+  readonly byHarness: readonly HarnessTelemetry[];
+  readonly byModel: readonly ModelTelemetry[];
+  readonly topSessions: readonly SessionCostSummary[];
+  readonly generatedAt: string;
 }
 
 export interface WorktreeStatus {

@@ -29,6 +29,7 @@ function parseActiveTab(raw: string | null): ActiveTab {
     case "tickets":
     case "repos":
     case "archive":
+    case "telemetry":
       return raw;
     default:
       return defaultUrlState.activeTab;

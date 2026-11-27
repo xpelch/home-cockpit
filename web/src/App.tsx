@@ -1,18 +1,21 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createCockpitClient, type CockpitClient } from "./api/client";
 import { parseRadarSnapshot } from "./api/schema";
+import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { DetailDrawer, type DrawerSelection } from "./components/DetailDrawer";
 import { Header, type ColorTheme } from "./components/Header";
 import { NeedsYouView } from "./components/NeedsYouView";
 import { NewLaneModal } from "./components/NewLaneModal";
 import { NotesArchiveView } from "./components/NotesArchiveView";
-import { RadarView } from "./components/RadarView";
+import { RadarView, type RadarViewMode } from "./components/RadarView";
 import { ReposView } from "./components/ReposView";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { SweepView } from "./components/SweepView";
+import { TelemetryView } from "./components/TelemetryView";
 import { TicketWorkspace } from "./components/TicketWorkspace";
 import { TicketsView } from "./components/TicketsView";
 import type { StageFilterValue } from "./domain/filters";
+import { computeAttentionSummary, diffNotificationEvents } from "./domain/notifications";
 import { partitionSnapshot } from "./domain/triage";
 import { useResizableWidth } from "./domain/useResizableWidth";
 import type {
@@ -28,6 +31,7 @@ import type {
   SweepItemInput,
   SweepResult,
   SweepSessionsResponse,
+  TelemetrySnapshot,
   Ticket,
 } from "./domain/types";
 import { parseUrlState, serializeUrlState } from "./domain/urlState";
@@ -42,6 +46,7 @@ interface ToastState {
 }
 
 const themeStorageKey = "home-cockpit-theme";
+const alertsStorageKey = "home-cockpit-alerts";
 const radarPollIntervalMs = 10000;
 
 function readInitialTheme(): ColorTheme {
@@ -50,6 +55,14 @@ function readInitialTheme(): ColorTheme {
     return stored === "dark" ? "dark" : "light";
   } catch {
     return "light";
+  }
+}
+
+function readInitialAlerts(): boolean {
+  try {
+    return window.localStorage.getItem(alertsStorageKey) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -71,6 +84,7 @@ const tabByShortcutKey: Readonly<Record<string, ActiveTab>> = {
   "4": "tickets",
   "5": "repos",
   "6": "archive",
+  "7": "telemetry",
 };
 
 export function App({ client: injectedClient }: AppProps): ReactNode {
@@ -100,6 +114,16 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const [isSpawningLane, setIsSpawningLane] = useState<boolean>(false);
   const [spawnLaneError, setSpawnLaneError] = useState<string | null>(null);
   const [compactingSessionId, setCompactingSessionId] = useState<string | null>(null);
+  const [steeringSessionId, setSteeringSessionId] = useState<string | null>(null);
+  const [selectedRadarSessionId, setSelectedRadarSessionId] = useState<string | null>(null);
+  const [radarViewMode, setRadarViewMode] = useState<RadarViewMode>("sessions");
+  const [telemetryDays, setTelemetryDays] = useState<number>(7);
+  const [telemetryState, setTelemetryState] = useState<AsyncState<TelemetrySnapshot> | null>(
+    null,
+  );
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(readInitialAlerts);
+  const previousRadarRef = useRef<RadarSnapshot | null>(null);
+  const [showCommandPalette, setShowCommandPalette] = useState<boolean>(false);
   const [isLiveConnected, setIsLiveConnected] = useState<boolean>(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -144,6 +168,25 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       // Keep prior sweep sessions list on transient error.
     }
   }, [client]);
+
+  const loadTelemetry = useCallback(
+    async (days: number, refresh: boolean): Promise<void> => {
+      setTelemetryState((current) =>
+        current && current.status === "success" && !refresh
+          ? current
+          : { status: "loading" },
+      );
+      try {
+        const snapshot = await client.fetchTelemetry(days, refresh);
+        setTelemetryState({ status: "success", data: snapshot });
+      } catch (error: unknown) {
+        const message =
+          error instanceof Error ? error.message : "Failed to load telemetry";
+        setTelemetryState({ status: "error", message });
+      }
+    },
+    [client],
+  );
 
   const loadSnapshot = useCallback(
     async (refresh: boolean): Promise<void> => {
@@ -235,14 +278,60 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     return () => window.clearInterval(timer);
   }, [isLiveConnected, loadRadar]);
 
+  useEffect(() => {
+    if (activeTab === "telemetry") {
+      void loadTelemetry(telemetryDays, false);
+    }
+  }, [activeTab, loadTelemetry, telemetryDays]);
+
+  useEffect(() => {
+    const workspaceName =
+      snapshotState.status === "success" ? snapshotState.data.workspace.name : "Home Cockpit";
+    const summary = computeAttentionSummary(radar, workspaceName);
+    document.title = summary.documentTitle;
+
+    if (!radar) {
+      return;
+    }
+    const previous = previousRadarRef.current;
+    previousRadarRef.current = radar;
+
+    if (
+      alertsEnabled &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted"
+    ) {
+      for (const notice of diffNotificationEvents(previous, radar)) {
+        new Notification(notice.title, {
+          body: notice.body,
+          tag: notice.tag,
+        });
+      }
+    }
+  }, [alertsEnabled, radar, snapshotState]);
+
   const handleRefreshAll = useCallback((): void => {
     void loadSnapshot(true);
     void loadRadar();
-  }, [loadRadar, loadSnapshot]);
+    if (activeTab === "telemetry") {
+      void loadTelemetry(telemetryDays, true);
+    }
+  }, [activeTab, loadRadar, loadSnapshot, loadTelemetry, telemetryDays]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setShowCommandPalette((current) => !current);
+        return;
+      }
+
       if (event.key === "Escape") {
+        if (showCommandPalette) {
+          event.stopPropagation();
+          setShowCommandPalette(false);
+          return;
+        }
         if (showShortcutsHelp) {
           event.stopPropagation();
           setShowShortcutsHelp(false);
@@ -326,6 +415,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     handleRefreshAll,
     isSpawningLane,
     selectedTicketKey,
+    showCommandPalette,
     showNewLaneModal,
     showShortcutsHelp,
   ]);
@@ -404,6 +494,66 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     },
     [client, loadRadar, showToast],
   );
+
+  const handleSteerSession = useCallback(
+    async (session: AgentSession, prompt: string): Promise<void> => {
+      setSteeringSessionId(session.sessionId);
+      try {
+        await client.steerSession({
+          harness: session.harness,
+          surface: session.surface,
+          sessionId: session.sessionId,
+          path: session.cwd || undefined,
+          prompt,
+        });
+        await loadRadar();
+        showToast(`Sent prompt to ${session.harness} session ${session.shortId}`);
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : "Steer failed";
+        showToast(message);
+      } finally {
+        setSteeringSessionId((current) =>
+          current === session.sessionId ? null : current,
+        );
+      }
+    },
+    [client, loadRadar, showToast],
+  );
+
+  const handleToggleAlerts = useCallback(async (): Promise<void> => {
+    if (alertsEnabled) {
+      setAlertsEnabled(false);
+      try {
+        window.localStorage.setItem(alertsStorageKey, "0");
+      } catch {
+        // Ignore storage errors.
+      }
+      showToast("Desktop alerts disabled");
+      return;
+    }
+
+    if (typeof Notification === "undefined") {
+      showToast("Browser notifications are not supported here");
+      return;
+    }
+
+    let permission = Notification.permission;
+    if (permission === "default") {
+      permission = await Notification.requestPermission();
+    }
+    if (permission !== "granted") {
+      showToast("Notification permission was not granted by browser");
+      return;
+    }
+
+    setAlertsEnabled(true);
+    try {
+      window.localStorage.setItem(alertsStorageKey, "1");
+    } catch {
+      // Ignore storage errors.
+    }
+    showToast("Desktop alerts enabled for Waiting & Expiring Cache");
+  }, [alertsEnabled, showToast]);
 
   const handleUpdateAutoCompact = useCallback(
     async (session: AgentSession, percent: number): Promise<void> => {
@@ -686,17 +836,149 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     />
   );
 
+  const snapshotData = snapshotState.data;
+  const paletteItems: PaletteItem[] = [
+    {
+      id: "act-new-lane",
+      category: "Action",
+      title: "Spawn New Lane",
+      subtitle: "Create ticket state.md + worktree and launch agent",
+      shortcut: "n",
+      onSelect: () => {
+        setSpawnLaneError(null);
+        setShowNewLaneModal(true);
+      },
+    },
+    {
+      id: "act-fleet",
+      category: "Action",
+      title: "Open Agents Fleet Board",
+      subtitle: "Kanban view grouped by Waiting, Running, Warm, Idle",
+      onSelect: () => {
+        setSelectedTicketKey(null);
+        setRadarViewMode("fleet");
+        setActiveTab("radar");
+      },
+    },
+    {
+      id: "act-telemetry",
+      category: "Action",
+      title: "Open Telemetry & Cost",
+      subtitle: "Daily spend, token counts, and prompt-cache savings",
+      shortcut: "7",
+      onSelect: () => {
+        setSelectedTicketKey(null);
+        setActiveTab("telemetry");
+      },
+    },
+    {
+      id: "act-refresh",
+      category: "Action",
+      title: "Refresh Snapshot & Radar",
+      shortcut: "r",
+      onSelect: handleRefreshAll,
+    },
+    {
+      id: "act-theme",
+      category: "Action",
+      title: theme === "light" ? "Switch to Dark Theme" : "Switch to Light Theme",
+      onSelect: () => setTheme((current) => (current === "light" ? "dark" : "light")),
+    },
+    {
+      id: "act-alerts",
+      category: "Action",
+      title: alertsEnabled ? "Disable Desktop Alerts" : "Enable Desktop Alerts",
+      onSelect: () => void handleToggleAlerts(),
+    },
+    {
+      id: "act-open-workspace",
+      category: "Action",
+      title: "Open Home-Repo Folder...",
+      onSelect: () => void handlePickWorkspace(),
+    },
+  ];
+
+  for (const session of radar?.sessions ?? []) {
+    paletteItems.push({
+      id: `agent-${session.sessionId}`,
+      category: "Agent",
+      title: session.title,
+      subtitle: [session.harness, session.matchedRepo ?? session.shortId, session.activityPhase]
+        .filter(Boolean)
+        .join(" · "),
+      keywords: `${session.cwd} ${session.branch ?? ""} ${session.model ?? ""}`,
+      onSelect: () => {
+        setSelectedTicketKey(null);
+        setSelectedRadarSessionId(session.sessionId);
+        setRadarViewMode("sessions");
+        setActiveTab("radar");
+      },
+    });
+  }
+
+  for (const ticket of snapshotData.tickets) {
+    paletteItems.push({
+      id: `ticket-${ticket.key}`,
+      category: "Ticket",
+      title: `${ticket.key}: ${ticket.title}`,
+      subtitle: `${ticket.repo} · ${ticket.stageLabel}`,
+      keywords: `${ticket.branch ?? ""} ${ticket.files.join(" ")}`,
+      onSelect: () => {
+        setActiveTab("tickets");
+        setSelectedTicketKey(ticket.key);
+      },
+    });
+  }
+
+  for (const repo of snapshotData.repos) {
+    paletteItems.push({
+      id: `repo-${repo.name}`,
+      category: "Repo",
+      title: repo.name,
+      subtitle: `${repo.branch} · ${repo.dirtyCount} dirty`,
+      keywords: repo.scope,
+      onSelect: () => {
+        setSelectedTicketKey(null);
+        setActiveTab("repos");
+      },
+    });
+  }
+
+  for (const note of snapshotData.notes) {
+    paletteItems.push({
+      id: `note-${note.filename}`,
+      category: "Note",
+      title: note.title,
+      subtitle: note.date,
+      keywords: note.summary,
+      onSelect: () => setDrawerSelection({ kind: "note", note }),
+    });
+  }
+
+  for (const entry of snapshotData.workspaces) {
+    if (entry.root !== snapshotData.workspace.root) {
+      paletteItems.push({
+        id: `ws-${entry.root}`,
+        category: "Workspace",
+        title: `Switch to ${entry.name}`,
+        subtitle: entry.root,
+        onSelect: () => void handleSwitchWorkspace(entry.root),
+      });
+    }
+  }
+
   return (
     <div
       className="workbench-shell"
       style={{ "--sidebar-width": `${sidebarResize.width}px` }}
     >
       <Header
-        snapshot={snapshotState.data}
+        snapshot={snapshotData}
         partition={partition}
         radar={radar}
         activeTab={activeTab}
         theme={theme}
+        alertsEnabled={alertsEnabled}
         isRefreshing={isRefreshing}
         isLiveConnected={isLiveConnected}
         onSelectTab={(tab) => {
@@ -706,6 +988,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         onToggleTheme={() =>
           setTheme((current) => (current === "light" ? "dark" : "light"))
         }
+        onToggleAlerts={() => void handleToggleAlerts()}
         onRefresh={handleRefreshAll}
         onSwitchWorkspace={(path) => void handleSwitchWorkspace(path)}
         onPickWorkspace={handlePickWorkspace}
@@ -713,6 +996,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           setSpawnLaneError(null);
           setShowNewLaneModal(true);
         }}
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
         onToggleShortcutsHelp={() => setShowShortcutsHelp((current) => !current)}
       />
 
@@ -777,7 +1061,12 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               repos={snapshotState.data.repos}
               masterWidth={masterResize.width}
               masterResizeHandle={masterResizeHandle}
+              selectedSessionId={selectedRadarSessionId}
+              onSelectSessionId={setSelectedRadarSessionId}
+              viewMode={radarViewMode}
+              onViewModeChange={setRadarViewMode}
               compactingSessionId={compactingSessionId}
+              steeringSessionId={steeringSessionId}
               isLiveConnected={isLiveConnected}
               onCopyResume={(command) =>
                 void handleCopyText(command, `Copied ${command}`)
@@ -790,10 +1079,30 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
                 setActiveTab("tickets");
               }}
               onCompactSession={(session) => void handleCompactSession(session)}
+              onSteerSession={(session, prompt) =>
+                handleSteerSession(session, prompt)
+              }
               onUpdateAutoCompact={(session, percent) =>
                 void handleUpdateAutoCompact(session, percent)
               }
             />
+          ) : activeTab === "telemetry" ? (
+            <div className="single-pane">
+              <TelemetryView
+                state={telemetryState ?? { status: "loading" }}
+                days={telemetryDays}
+                onChangeDays={(nextDays) => {
+                  setTelemetryDays(nextDays);
+                  void loadTelemetry(nextDays, false);
+                }}
+                onRefresh={() => void loadTelemetry(telemetryDays, true)}
+                onSelectSession={(sessionId) => {
+                  setSelectedRadarSessionId(sessionId);
+                  setRadarViewMode("sessions");
+                  setActiveTab("radar");
+                }}
+              />
+            </div>
           ) : activeTab === "sweep" ? (
             <div className="single-pane">
               <SweepView
@@ -877,6 +1186,12 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         onSubmit={(input) => void handleSpawnLane(input)}
       />
 
+      <CommandPalette
+        isOpen={showCommandPalette}
+        items={paletteItems}
+        onClose={() => setShowCommandPalette(false)}
+      />
+
       {showShortcutsHelp ? (
         <div
           className="modal-backdrop"
@@ -911,7 +1226,9 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               </button>
             </div>
             <div className="shortcut-grid">
-              <div><kbd>1</kbd> – <kbd>6</kbd></div>
+              <div><kbd>Ctrl</kbd> + <kbd>K</kbd></div>
+              <div>Open Command Palette</div>
+              <div><kbd>1</kbd> – <kbd>7</kbd></div>
               <div>Switch primary views</div>
               <div><kbd>/</kbd></div>
               <div>Focus search (or jump to All Tickets)</div>

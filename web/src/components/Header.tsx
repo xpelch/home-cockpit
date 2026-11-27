@@ -12,14 +12,17 @@ interface HeaderProps {
   readonly radar: RadarSnapshot | null;
   readonly activeTab: ActiveTab;
   readonly theme: ColorTheme;
+  readonly alertsEnabled?: boolean;
   readonly isRefreshing: boolean;
   readonly isLiveConnected?: boolean;
   readonly onSelectTab: (tab: ActiveTab) => void;
   readonly onToggleTheme: () => void;
+  readonly onToggleAlerts?: () => void;
   readonly onRefresh: () => void;
   readonly onSwitchWorkspace: (path: string) => void;
   readonly onPickWorkspace?: () => Promise<boolean>;
   readonly onOpenNewLane?: () => void;
+  readonly onOpenCommandPalette?: () => void;
   readonly onToggleShortcutsHelp?: () => void;
 }
 
@@ -29,14 +32,17 @@ export function Header({
   radar,
   activeTab,
   theme,
+  alertsEnabled = false,
   isRefreshing,
   isLiveConnected = false,
   onSelectTab,
   onToggleTheme,
+  onToggleAlerts,
   onRefresh,
   onSwitchWorkspace,
   onPickWorkspace,
   onOpenNewLane,
+  onOpenCommandPalette,
   onToggleShortcutsHelp,
 }: HeaderProps): ReactNode {
   const [showCustomPath, setShowCustomPath] = useState<boolean>(false);
@@ -152,6 +158,17 @@ export function Header({
         </Tooltip>
       ) : null}
 
+      {onOpenCommandPalette ? (
+        <button
+          type="button"
+          className="btn sidebar-palette-btn"
+          onClick={onOpenCommandPalette}
+        >
+          <span>Search / Jump...</span>
+          <kbd className="sidebar-shortcut">Ctrl+K</kbd>
+        </button>
+      ) : null}
+
       <nav className="sidebar-nav" role="tablist" aria-label="Cockpit views">
         <div className="sidebar-group">
           <div className="sidebar-group-label">Work</div>
@@ -208,6 +225,22 @@ export function Header({
             <span className="sidebar-nav-meta">
               <span className="sidebar-count">{snapshot.repos.length}</span>
               <span className="sidebar-shortcut">5</span>
+            </span>
+          </button>
+        </div>
+
+        <div className="sidebar-group">
+          <div className="sidebar-group-label">Insights</div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "telemetry"}
+            className="sidebar-nav-item"
+            onClick={() => onSelectTab("telemetry")}
+          >
+            <span>Telemetry &amp; Cost</span>
+            <span className="sidebar-nav-meta">
+              <span className="sidebar-shortcut">7</span>
             </span>
           </button>
         </div>
@@ -274,6 +307,18 @@ export function Header({
           <button type="button" className="btn" onClick={onToggleTheme}>
             {theme === "light" ? "Dark" : "Light"}
           </button>
+          {onToggleAlerts ? (
+            <Tooltip content="Browser notifications when an agent waits on you or prompt cache expires soon">
+              <button
+                type="button"
+                className={alertsEnabled ? "btn btn-choice-active" : "btn"}
+                aria-pressed={alertsEnabled}
+                onClick={onToggleAlerts}
+              >
+                {alertsEnabled ? "Alerts On" : "Alerts"}
+              </button>
+            </Tooltip>
+          ) : null}
           {onToggleShortcutsHelp ? (
             <Tooltip content="Keyboard shortcuts (?)">
               <button

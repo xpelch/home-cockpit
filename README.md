@@ -11,16 +11,19 @@ Compiles to a single dependency-free binary (embedded React SPA + Go stdlib back
 ## Features
 
 - **Needs You Triage**: Aggregates pending human decisions from handoffs (`## Decisions`) and ticket specs (`## À trancher`), blockers, failing CI checks, dirty repositories, and active agent sessions. Save verdicts (`Approve`, `Option A`/`B`, `Defer`, `Drop`) plus notes directly to Markdown sidecars and generate a ready-to-paste **Dispatch Prompt**.
-- **Live Agent Radar (SSE)**: Streams real-time status (`GET /api/events`) across **Claude Code** (`~/.claude/projects`), **Codex** (`~/.codex/sessions`), and **Antigravity App & CLI** (`~/.gemini/antigravity` & `~/.gemini/antigravity-cli`):
-  - Live phase (`Waiting on you`, `Running tool`, `Thinking`, `Idle`) and inline Markdown activity snippets.
-  - Turn-by-turn **Activity Timeline** (`GET /api/radar/timeline`) inspecting prompts, assistant messages, and tool calls.
+- **Live Agent Radar (SSE) & Fleet Board**: Streams real-time status (`GET /api/events`) across **Claude Code** (`~/.claude/projects`), **Codex** (`~/.codex/sessions`), and **Antigravity App & CLI** (`~/.gemini/antigravity` & `~/.gemini/antigravity-cli`):
+  - Switch between master-detail **Sessions** view and a 4-column **Fleet Board** (*Waiting on you*, *Running*, *Warm / Expiring*, *Idle / Cold*).
+  - **Agent Steering**: Send follow-up prompts directly to live/idle CLI sessions (`Continue`, `Run tests and fix failures`, or custom prompt) and inspect the session's live **Working Tree Diff** alongside the turn-by-turn **Activity Timeline** (`GET /api/radar/timeline`).
   - Context usage meter, 1h/5m prompt-cache expiry countdowns, one-click **Compact**, and an interactive **Auto-compact** threshold slider (preserving 1M Claude context windows and syncing `modelSettings`).
+  - Browser desktop notifications + live tab title attention counter (`Alerts` toggle) whenever a workspace agent waits for your input or prompt cache drops under 5 minutes.
   - Honest App vs. CLI compaction handling (one-click CLI compaction, copyable `/compact` command for Antigravity App desktop sessions).
   - One-click **Resume in Terminal**, copy resume command, open in **VS Code**, and bidirectional Ticket ↔ Session linking.
-- **Full Ticket Workspace**: Click any ticket or dirty repository count to inspect live `git status`, commits ahead/behind, per-file `+`/`-` unified diffs (`/api/git/inspect`), optional `gh`/`glab` PR/MR checks and review comments (`/api/pr/details`), linked agent sessions, and full GitHub-Flavored Markdown previews (`EXPLAIN`, `PLAN`, `REVIEW`, `state.md`) with XSS-safe sanitization.
+- **Cost, Tokens & Cache Telemetry (`7`)**: Aggregates multi-day spend estimates (`$`), prompt-cache savings, cache hit rates, daily stacked spend charts, per-harness/model breakdowns, and top sessions across 1d / 7d / 14d / 30d windows (`GET /api/radar/telemetry`).
+- **Full Ticket Workspace & Syntax Highlighting**: Click any ticket or dirty repository count to inspect live `git status`, commits ahead/behind, syntax-highlighted per-file unified diffs (`/api/git/inspect`), optional `gh`/`glab` PR/MR checks and review comments (`/api/pr/details`), linked agent sessions, and full GitHub-Flavored Markdown previews with syntax-highlighted fenced code blocks and XSS-safe sanitization.
+- **Command Palette (`Ctrl+K` / `Cmd+K`)**: Instant keyboard navigation across agents, tickets, repositories, notes, workspaces, and global actions.
 - **+ New Lane (`n`)**: Creates `tickets/<KEY>/state.md`, adds an isolated sibling git worktree on a validated feature branch (protecting `main`, `master`, `dev`, release, and production branches), and launches a terminal with Claude Code, Codex, Antigravity, or a plain shell inside the new worktree.
 - **1-Click Safe Sweep**: Groups merged PR tickets (`gh`/`glab`), merged remote origin branches (with protected-branch guards), auto-resume noise, sweepable agent sessions, and clean merged worktrees (strictly protecting detached pool slots and dirty trees) for reversible archiving and cleanup.
-- **Workbench UX**: Full-viewport resizable panes, native OS folder picker (Windows / macOS / Linux), persistent multi-home-repo switcher (`workspaces.json` + sibling auto-discovery), Light & Dark Ledger themes, URL query sync, and keyboard shortcuts (`1`–`6`, `/`, `r`, `n`, `?`, `Esc`).
+- **Workbench UX**: Full-viewport resizable panes, native OS folder picker (Windows / macOS / Linux), persistent multi-home-repo switcher (`workspaces.json` + sibling auto-discovery), Light & Dark Ledger themes, URL query sync, and keyboard shortcuts (`Ctrl+K`, `1`–`7`, `/`, `r`, `n`, `?`, `Esc`).
 
 ## Quickstart
 

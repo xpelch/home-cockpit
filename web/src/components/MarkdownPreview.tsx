@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { isValidElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { highlightLine, normalizeLanguage } from "../domain/syntaxHighlight";
 
 interface MarkdownPreviewProps {
   readonly content: string;
@@ -115,6 +116,35 @@ const markdownComponents: Components = {
     );
   },
   pre({ children }) {
+    if (
+      isValidElement<{ className?: string; children?: ReactNode }>(children) &&
+      typeof children.props.children === "string"
+    ) {
+      const language = normalizeLanguage(children.props.className);
+      if (language !== "plain") {
+        const lines = children.props.children.replace(/\n$/, "").split("\n");
+        return (
+          <pre className="code-preview">
+            <code className={children.props.className}>
+              {lines.map((line, lineIdx) => (
+                <span key={`cb-${lineIdx}`}>
+                  {highlightLine(line, language).map((token, tokIdx) =>
+                    token.kind === "plain" ? (
+                      token.text
+                    ) : (
+                      <span key={`cb-${lineIdx}-${tokIdx}`} className={`tok-${token.kind}`}>
+                        {token.text}
+                      </span>
+                    ),
+                  )}
+                  {lineIdx < lines.length - 1 ? "\n" : ""}
+                </span>
+              ))}
+            </code>
+          </pre>
+        );
+      }
+    }
     return <pre className="code-preview">{children}</pre>;
   },
   input({ type, checked }) {

@@ -4,14 +4,27 @@ import { findTicketForSession } from "../domain/sessionLink";
 import type {
   AgentSession,
   AsyncState,
+  FileDiffPreview,
   OpenTerminalInput,
   RadarSnapshot,
   RepoStatus,
   SessionTimeline,
   Ticket,
+  WorkingTreeInspection,
 } from "../domain/types";
+import { DiffViewer } from "./DiffViewer";
+import { FleetBoardView } from "./FleetBoardView";
 import { InlineMarkdown } from "./MarkdownPreview";
 import { Tooltip } from "./Tooltip";
+
+export type RadarViewMode = "sessions" | "fleet";
+
+const quickSteerPrompts: readonly string[] = [
+  "Continue",
+  "Run tests and fix failures",
+  "Summarize current status",
+  "Check git diff",
+];
 
 interface RadarViewProps {
   readonly radar: RadarSnapshot | null;
@@ -20,7 +33,12 @@ interface RadarViewProps {
   readonly repos?: readonly RepoStatus[];
   readonly masterWidth?: number;
   readonly masterResizeHandle?: ReactNode;
+  readonly selectedSessionId?: string | null;
+  readonly onSelectSessionId?: (sessionId: string) => void;
+  readonly viewMode?: RadarViewMode;
+  readonly onViewModeChange?: (mode: RadarViewMode) => void;
   readonly compactingSessionId?: string | null;
+  readonly steeringSessionId?: string | null;
   readonly isLiveConnected?: boolean;
   readonly onCopyResume: (command: string) => void;
   readonly onCopyText?: (text: string, message: string) => void;
@@ -28,6 +46,7 @@ interface RadarViewProps {
   readonly onOpenTerminal?: (input: OpenTerminalInput) => void;
   readonly onOpenTicket?: (ticketKey: string) => void;
   readonly onCompactSession?: (session: AgentSession) => void;
+  readonly onSteerSession?: (session: AgentSession, prompt: string) => Promise<void> | void;
   readonly onUpdateAutoCompact?: (session: AgentSession, percent: number) => void;
 }
 
@@ -613,7 +632,12 @@ export function RadarView({
   repos = [],
   masterWidth,
   masterResizeHandle,
+  selectedSessionId: controlledSelectedSessionId,
+  onSelectSessionId,
+  viewMode: controlledViewMode,
+  onViewModeChange,
   compactingSessionId,
+  steeringSessionId,
   isLiveConnected = false,
   onCopyResume,
   onCopyText,
@@ -621,6 +645,7 @@ export function RadarView({
   onOpenTerminal,
   onOpenTicket,
   onCompactSession,
+  onSteerSession,
   onUpdateAutoCompact,
 }: RadarViewProps): ReactNode {
   const [scope, setScope] = useState<"workspace" | "all">("workspace");
@@ -629,10 +654,35 @@ export function RadarView({
   >("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [visibleLimit, setVisibleLimit] = useState<number>(initialSessionLimit);
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [internalSelectedSessionId, setInternalSelectedSessionId] = useState<string | null>(null);
+  const [internalViewMode, setInternalViewMode] = useState<RadarViewMode>("sessions");
+  const [detailSubtab, setDetailSubtab] = useState<"timeline" | "diff">("timeline");
   const [timelineState, setTimelineState] = useState<AsyncState<SessionTimeline> | null>(
     null,
   );
+  const [inspectState, setInspectState] = useState<AsyncState<WorkingTreeInspection> | null>(
+    null,
+  );
+  const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
+  const [fileDiffState, setFileDiffState] = useState<AsyncState<FileDiffPreview> | null>(
+    null,
+  );
+  const [diffRefreshCounter, setDiffRefreshCounter] = useState<number>(0);
+  const [steerPrompt, setSteerPrompt] = useState<string>("");
+
+  const selectedSessionId =
+    controlledSelectedSessionId !== undefined
+      ? controlledSelectedSessionId
+      : internalSelectedSessionId;
+  const selectSession = (nextId: string): void => {
+    setInternalSelectedSessionId(nextId);
+    onSelectSessionId?.(nextId);
+  };
+  const viewMode = controlledViewMode ?? internalViewMode;
+  const setViewMode = (nextMode: RadarViewMode): void => {
+    setInternalViewMode(nextMode);
+    onViewModeChange?.(nextMode);
+  };
 
   if (!radar) {
     return (
@@ -715,6 +765,47 @@ export function RadarView({
     };
   }, [activeSessionActivity, activeSessionHarness, activeSessionID, client]);
 
+  const activeSessionCwd = activeSession?.cwd;
+  const activeSessionBelongs = activeSession?.belongsToWorkspace ?? false;
+
+  useEffect(() => {
+    setSelectedDiffFile(null);
+    setFileDiffState(null);
+    setDetailSubtab("timeline");
+    setSteerPrompt("");
+  }, [activeSessionID]);
+
+  useEffect(() => {
+    if (
+      !client ||
+      detailSubtab !== "diff" ||
+      !activeSessionCwd ||
+      !activeSessionBelongs
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setInspectState({ status: "loading" });
+
+    client
+      .fetchGitInspect(activeSessionCwd)
+      .then((inspection) => {
+        if (!cancelled) {
+          setInspectState({ status: "success", data: inspection });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : "Failed to inspect git diff";
+          setInspectState({ status: "error", message });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionBelongs, activeSessionCwd, client, detailSubtab, diffRefreshCounter]);
+
   const activeMetrics = activeSession ? sessionContextMetrics(activeSession) : null;
   const activePhase = activeSession ? activityPhaseBadge(activeSession) : null;
   const matchedTicket = activeSession
@@ -724,18 +815,35 @@ export function RadarView({
     activeSession !== null &&
     activeSession.harness === "antigravity" &&
     activeSession.surface === "app";
+  const isSteering =
+    activeSession !== null && steeringSessionId === activeSession.sessionId;
+
+  const loadSingleFileDiff = (filePath: string): void => {
+    if (!client || !activeSessionCwd) {
+      return;
+    }
+    setSelectedDiffFile(filePath);
+    setFileDiffState({ status: "loading" });
+    client
+      .fetchFileDiff(activeSessionCwd, filePath)
+      .then((preview) => setFileDiffState({ status: "success", data: preview }))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : "Failed to load file diff";
+        setFileDiffState({ status: "error", message });
+      });
+  };
 
   const splitStyle: CSSProperties | undefined = masterWidth
     ? { "--master-width": `${masterWidth}px` }
     : undefined;
 
-  return (
-    <section aria-labelledby="radar-heading" className="split-workspace" style={splitStyle}>
-      <div className="master-pane">
-        <div className="master-pane-header">
-          <div className="master-pane-title-row">
+  if (viewMode === "fleet") {
+    return (
+      <section aria-labelledby="radar-heading" className="fleet-workspace">
+        <div className="fleet-topbar">
+          <div className="fleet-topbar-left">
             <h2 id="radar-heading" className="master-pane-title">
-              Agents (last 24h)
+              Agents Fleet Board
             </h2>
             <span className="ledger-row-note" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: "8px" }}>
               {isLiveConnected ? (
@@ -746,6 +854,98 @@ export function RadarView({
               ) : null}
               {filteredSessions.length} shown · {radar.sessions.length} on machine
             </span>
+          </div>
+          <div className="filter-bar" style={{ margin: 0 }}>
+            <button
+              type="button"
+              aria-pressed={scope === "workspace"}
+              className={scope === "workspace" ? "btn btn-primary" : "btn"}
+              onClick={() => setScope("workspace")}
+            >
+              This workspace ({workspaceCount})
+            </button>
+            <button
+              type="button"
+              aria-pressed={scope === "all"}
+              className={scope === "all" ? "btn btn-primary" : "btn"}
+              onClick={() => setScope("all")}
+            >
+              All ({radar.sessions.length})
+            </button>
+            <div className="segmented-group" role="group" aria-label="Agent view mode">
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={false}
+                onClick={() => setViewMode("sessions")}
+              >
+                Sessions
+              </button>
+              <button
+                type="button"
+                className="btn btn-choice-active"
+                aria-pressed
+                onClick={() => setViewMode("fleet")}
+              >
+                Fleet Board
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <FleetBoardView
+          sessions={filteredSessions}
+          tickets={tickets}
+          repos={repos}
+          compactingSessionId={compactingSessionId}
+          onSelectSession={(sessionId) => {
+            selectSession(sessionId);
+            setViewMode("sessions");
+          }}
+          onOpenTicket={onOpenTicket}
+          onOpenTerminal={onOpenTerminal}
+          onCompactSession={onCompactSession}
+        />
+      </section>
+    );
+  }
+
+  return (
+    <section aria-labelledby="radar-heading" className="split-workspace" style={splitStyle}>
+      <div className="master-pane">
+        <div className="master-pane-header">
+          <div className="master-pane-title-row">
+            <h2 id="radar-heading" className="master-pane-title">
+              Agents (last 24h)
+            </h2>
+            <div className="segmented-group" role="group" aria-label="Agent view mode">
+              <button
+                type="button"
+                className="btn btn-choice-active"
+                aria-pressed
+                onClick={() => setViewMode("sessions")}
+              >
+                Sessions
+              </button>
+              <button
+                type="button"
+                className="btn"
+                aria-pressed={false}
+                onClick={() => setViewMode("fleet")}
+              >
+                Fleet Board
+              </button>
+            </div>
+          </div>
+
+          <div className="ledger-row-note" style={{ margin: "2px 0 6px", display: "flex", alignItems: "center", gap: "8px" }}>
+            {isLiveConnected ? (
+              <span className="live-pill">
+                <span className="live-dot" aria-hidden="true" />
+                Live
+              </span>
+            ) : null}
+            <span>{filteredSessions.length} shown · {radar.sessions.length} on machine</span>
           </div>
 
           <div className="filter-bar">
@@ -841,7 +1041,7 @@ export function RadarView({
                   className={
                     isSelected ? "master-item master-item-active" : "master-item"
                   }
-                  onClick={() => setSelectedSessionId(session.sessionId)}
+                  onClick={() => selectSession(session.sessionId)}
                 >
                   <div className="master-item-top">
                     <span className="master-item-left-meta">
@@ -1021,20 +1221,187 @@ export function RadarView({
               ) : null}
             </div>
 
+            {onSteerSession || onCopyText ? (
+              <div className="steer-card" aria-label="Steer agent session">
+                <div className="steer-chips">
+                  {quickSteerPrompts.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="btn steer-chip"
+                      onClick={() => setSteerPrompt(preset)}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <form
+                  className="steer-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const trimmed = steerPrompt.trim();
+                    if (trimmed === "" || isSteering) {
+                      return;
+                    }
+                    if (isActiveDesktopApp) {
+                      onCopyText?.(
+                        trimmed,
+                        "Copied follow-up prompt — paste into Antigravity App",
+                      );
+                      return;
+                    }
+                    if (onSteerSession) {
+                      void Promise.resolve(onSteerSession(activeSession, trimmed)).then(() => {
+                        setSteerPrompt("");
+                      });
+                    }
+                  }}
+                >
+                  <input
+                    type="text"
+                    aria-label="Follow-up prompt"
+                    className="input-control"
+                    style={{ flex: "1 1 220px", minWidth: 0 }}
+                    placeholder={
+                      isActiveDesktopApp
+                        ? "Type follow-up prompt to copy for Antigravity App..."
+                        : `Send follow-up prompt to ${activeSession.harness} (${activeSession.shortId})...`
+                    }
+                    value={steerPrompt}
+                    disabled={isSteering}
+                    onChange={(event) => setSteerPrompt(event.target.value)}
+                  />
+                  {isActiveDesktopApp ? (
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={steerPrompt.trim() === ""}
+                    >
+                      Copy prompt
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={!onSteerSession || steerPrompt.trim() === "" || isSteering}
+                    >
+                      {isSteering ? "Sending..." : "Send prompt"}
+                    </button>
+                  )}
+                </form>
+              </div>
+            ) : null}
+
             {client ? (
               <div className="timeline-card" aria-label="Recent activity">
                 <div className="timeline-card-header">
-                  <div className="section-heading" style={{ margin: 0 }}>
-                    <span>Recent activity</span>
+                  <div className="segmented-group" role="tablist" aria-label="Session telemetry panels">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={detailSubtab === "timeline"}
+                      className={detailSubtab === "timeline" ? "btn btn-choice-active" : "btn"}
+                      onClick={() => setDetailSubtab("timeline")}
+                    >
+                      Activity Timeline
+                    </button>
+                    {activeSession.cwd && activeSession.belongsToWorkspace ? (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={detailSubtab === "diff"}
+                        className={detailSubtab === "diff" ? "btn btn-choice-active" : "btn"}
+                        onClick={() => setDetailSubtab("diff")}
+                      >
+                        Working Tree Diff
+                      </button>
+                    ) : null}
                   </div>
-                  {timelineState?.status === "success" ? (
+                  {detailSubtab === "timeline" && timelineState?.status === "success" ? (
                     <span className="ledger-row-note" style={{ margin: 0 }}>
                       {timelineState.data.events.length} recent event(s)
                     </span>
+                  ) : detailSubtab === "diff" ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setDiffRefreshCounter((count) => count + 1)}
+                    >
+                      Refresh diff
+                    </button>
                   ) : null}
                 </div>
 
-                {!timelineState || timelineState.status === "loading" ? (
+                {detailSubtab === "diff" ? (
+                  !inspectState || inspectState.status === "loading" ? (
+                    <p className="ledger-row-note" style={{ margin: 0 }}>
+                      Inspecting working tree...
+                    </p>
+                  ) : inspectState.status === "error" ? (
+                    <p className="ledger-row-note" style={{ margin: 0, color: "var(--hold)" }}>
+                      {inspectState.message}
+                    </p>
+                  ) : (
+                    <div className="agent-diff-panel">
+                      <div className="agent-diff-meta">
+                        <span className="code-chip">{inspectState.data.branch}</span>
+                        <span className="ledger-row-note" style={{ margin: 0 }}>
+                          {inspectState.data.files.length} changed file(s)
+                        </span>
+                        {selectedDiffFile ? (
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                              setSelectedDiffFile(null);
+                              setFileDiffState(null);
+                            }}
+                          >
+                            All files diff
+                          </button>
+                        ) : null}
+                      </div>
+                      {inspectState.data.files.length > 0 ? (
+                        <div className="agent-diff-files">
+                          {inspectState.data.files.map((fileItem) => (
+                            <button
+                              key={fileItem.path}
+                              type="button"
+                              className={
+                                selectedDiffFile === fileItem.path
+                                  ? "btn btn-choice-active"
+                                  : "btn"
+                              }
+                              onClick={() => loadSingleFileDiff(fileItem.path)}
+                            >
+                              {fileItem.worktreeStatus || fileItem.indexStatus} · {fileItem.path}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      {selectedDiffFile && fileDiffState ? (
+                        fileDiffState.status === "loading" ? (
+                          <p className="ledger-row-note">Loading {selectedDiffFile}...</p>
+                        ) : fileDiffState.status === "error" ? (
+                          <p className="ledger-row-note" style={{ color: "var(--hold)" }}>
+                            {fileDiffState.message}
+                          </p>
+                        ) : (
+                          <DiffViewer
+                            diff={fileDiffState.data.diff}
+                            filePath={fileDiffState.data.file}
+                            truncated={fileDiffState.data.truncated}
+                          />
+                        )
+                      ) : (
+                        <DiffViewer
+                          diff={inspectState.data.diff}
+                          truncated={inspectState.data.diffTruncated}
+                        />
+                      )}
+                    </div>
+                  )
+                ) : !timelineState || timelineState.status === "loading" ? (
                   <p className="ledger-row-note" style={{ margin: 0 }}>
                     Loading recent turns...
                   </p>

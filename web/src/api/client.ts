@@ -15,9 +15,12 @@ import type {
   Snapshot,
   SpawnLaneInput,
   SpawnLaneResult,
+  SteerSessionInput,
+  SteerSessionResult,
   SweepItemInput,
   SweepResult,
   SweepSessionsResponse,
+  TelemetrySnapshot,
   WorkingTreeInspection,
   WorkspaceEntry,
 } from "../domain/types";
@@ -33,8 +36,10 @@ import {
   parseSessionTimeline,
   parseSnapshot,
   parseSpawnLaneResult,
+  parseSteerSessionResult,
   parseSweepResult,
   parseSweepSessionsResponse,
+  parseTelemetrySnapshot,
   parseWorkingTreeInspection,
   parseWorkspaceEntry,
 } from "./schema";
@@ -46,6 +51,7 @@ export interface CockpitClient {
     harness: "claude" | "codex" | "antigravity",
     sessionId: string,
   ): Promise<SessionTimeline>;
+  fetchTelemetry(days?: number, refresh?: boolean): Promise<TelemetrySnapshot>;
   fetchSweepSessions(): Promise<SweepSessionsResponse>;
   fetchFilePreview(relativePath: string): Promise<FilePreview>;
   fetchGitInspect(targetPath: string, baseBranch?: string): Promise<WorkingTreeInspection>;
@@ -54,6 +60,7 @@ export interface CockpitClient {
   openInEditor(targetPath: string): Promise<void>;
   openInTerminal(input: OpenTerminalInput): Promise<void>;
   compactSession(input: CompactSessionInput): Promise<CompactSessionResult>;
+  steerSession(input: SteerSessionInput): Promise<SteerSessionResult>;
   setAutoCompact(input: AutoCompactInput): Promise<AutoCompactResult>;
   gitFetch(repoName: string): Promise<void>;
   spawnLane(input: SpawnLaneInput): Promise<SpawnLaneResult>;
@@ -136,6 +143,19 @@ export function createCockpitClient(): CockpitClient {
       return parseSessionTimeline(payload);
     },
 
+    async fetchTelemetry(days = 7, refresh = false): Promise<TelemetrySnapshot> {
+      const params = new URLSearchParams({ days: String(days) });
+      if (refresh) {
+        params.set("refresh", "1");
+      }
+      const response = await fetch(`/api/radar/telemetry?${params.toString()}`);
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response));
+      }
+      const payload: unknown = await response.json();
+      return parseTelemetrySnapshot(payload);
+    },
+
     async fetchSweepSessions(): Promise<SweepSessionsResponse> {
       const response = await fetch("/api/sweep/sessions");
       if (!response.ok) {
@@ -205,6 +225,11 @@ export function createCockpitClient(): CockpitClient {
     async compactSession(input: CompactSessionInput): Promise<CompactSessionResult> {
       const payload = await postAuthorizedJson("/api/actions/compact-session", input);
       return parseCompactSessionResult(payload);
+    },
+
+    async steerSession(input: SteerSessionInput): Promise<SteerSessionResult> {
+      const payload = await postAuthorizedJson("/api/actions/steer-session", input);
+      return parseSteerSessionResult(payload);
     },
 
     async setAutoCompact(input: AutoCompactInput): Promise<AutoCompactResult> {

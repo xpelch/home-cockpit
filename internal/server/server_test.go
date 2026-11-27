@@ -179,8 +179,13 @@ func newTestServer(t *testing.T) (*Server, *stubRunner, string, string) {
 		PRFetcher:    prstatus.NewFetcher(runner),
 		Radar:        radar.NewScannerWithHome(fakeUserHome, 24*time.Hour, nil),
 		Runner:       runner,
-		StaticFS:     staticFS,
-		Token:        "test-session-token",
+		PickFolderFn: func(ctx context.Context, initialDir string) (string, bool, error) {
+			return actions.PickFolderWithOptions(ctx, runner, initialDir, "windows", func(string) (string, error) {
+				return "", errors.New("not found")
+			})
+		},
+		StaticFS: staticFS,
+		Token:    "test-session-token",
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -813,5 +818,75 @@ func TestServer_TimelineAndEventsSSE(t *testing.T) {
 
 	if !sawEvent || !sawData {
 		t.Fatalf("expected SSE event: radar and data payload, sawEvent=%v sawData=%v err=%v", sawEvent, sawData, scanner.Err())
+	}
+}
+
+func TestServer_SteerSession(t *testing.T) {
+	srv, runner, homeRoot, otherHome := newTestServer(t)
+	demoPath := filepath.Join(filepath.Dir(homeRoot), "demo")
+
+	unauthRec := httptest.NewRecorder()
+	srv.ServeHTTP(unauthRec, authedPost("/api/actions/steer-session", `{"harness":"claude","sessionId":"abc-123","prompt":"Continue"}`, ""))
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 unauth steer-session, got %d", unauthRec.Code)
+	}
+
+	appRec := httptest.NewRecorder()
+	srv.ServeHTTP(appRec, authedPost("/api/actions/steer-session", `{"harness":"antigravity","surface":"app","sessionId":"328df99f-ff86","prompt":"Continue"}`, "test-session-token"))
+	if appRec.Code != http.StatusBadRequest || !strings.Contains(appRec.Body.String(), "inside the app") {
+		t.Fatalf("expected 400 rejecting antigravity app steer, got %d (%s)", appRec.Code, appRec.Body.String())
+	}
+
+	outsideRec := httptest.NewRecorder()
+	srv.ServeHTTP(outsideRec, authedPost("/api/actions/steer-session", `{"harness":"claude","sessionId":"abc-123","path":"`+filepath.ToSlash(otherHome)+`","prompt":"Continue"}`, "test-session-token"))
+	if outsideRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 outside root steer, got %d (%s)", outsideRec.Code, outsideRec.Body.String())
+	}
+
+	okRec := httptest.NewRecorder()
+	srv.ServeHTTP(
+		okRec,
+		authedPost(
+			"/api/actions/steer-session",
+			`{"harness":"codex","sessionId":"01a1faac-9999","path":"`+filepath.ToSlash(demoPath)+`","prompt":"Run tests"}`,
+			"test-session-token",
+		),
+	)
+	if okRec.Code != http.StatusOK || runner.lastCompactExe != "codex" {
+		t.Fatalf("expected 200 codex steer, got status=%d exe=%q body=%s", okRec.Code, runner.lastCompactExe, okRec.Body.String())
+	}
+	if strings.Join(runner.lastCompactArgs, "|") != "exec|resume|01a1faac-9999|Run tests" {
+		t.Fatalf("unexpected codex steer args: %v", runner.lastCompactArgs)
+	}
+}
+
+func TestServer_RadarTelemetry(t *testing.T) {
+	srv, _, homeRoot, _ := newTestServer(t)
+	demoDir := filepath.Join(filepath.Dir(homeRoot), "demo")
+
+	transcriptPath := filepath.Join(srv.radar.UserHomeDir(), ".claude", "projects", "demo", "cost-sess-1.jsonl")
+	lines := `{"type":"assistant","timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `","cwd":"` + filepath.ToSlash(demoDir) + `","customTitle":"Cost check","message":{"id":"msg-cost-1","model":"claude-sonnet-5-5","usage":{"input_tokens":5000,"cache_read_input_tokens":20000,"output_tokens":1000}}}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(lines), 0o644); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	badRec := httptest.NewRecorder()
+	srv.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, "/api/radar/telemetry?days=99", nil))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on out-of-range days, got %d", badRec.Code)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/radar/telemetry?days=7&refresh=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/radar/telemetry status = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	var payload radar.TelemetrySnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode telemetry: %v", err)
+	}
+	if payload.Days != 7 || len(payload.Daily) != 7 || payload.SessionsCount == 0 || payload.TotalCostUSD <= 0 {
+		t.Fatalf("unexpected telemetry payload: %+v", payload)
 	}
 }

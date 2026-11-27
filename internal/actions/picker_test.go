@@ -62,27 +62,46 @@ func TestBuildFolderPickerCommand(t *testing.T) {
 }
 
 func TestPickFolder(t *testing.T) {
+	noLookup := func(string) (string, error) { return "", errors.New("not found") }
+
 	selectedRunner := &pickerTestRunner{output: []byte("c:\\Programming\\work-home-repo\r\n")}
-	selectedPath, cancelled, err := PickFolder(context.Background(), selectedRunner, `c:\Programming`)
+	selectedPath, cancelled, err := PickFolderWithOptions(context.Background(), selectedRunner, `c:\Programming`, "windows", noLookup)
 	if err != nil || cancelled || selectedPath != `c:\Programming\work-home-repo` {
 		t.Fatalf("selected = (%q, %v, %v), want path without cancel/error", selectedPath, cancelled, err)
 	}
 
 	emptyRunner := &pickerTestRunner{output: []byte("   ")}
-	selectedPath, cancelled, err = PickFolder(context.Background(), emptyRunner, `c:\Programming`)
+	selectedPath, cancelled, err = PickFolderWithOptions(context.Background(), emptyRunner, `c:\Programming`, "windows", noLookup)
 	if err != nil || !cancelled || selectedPath != "" {
 		t.Fatalf("empty output = (%q, %v, %v), want cancelled=true", selectedPath, cancelled, err)
 	}
 
 	cancelErrRunner := &pickerTestRunner{err: errors.New("exit status 1")}
-	selectedPath, cancelled, err = PickFolder(context.Background(), cancelErrRunner, `c:\Programming`)
+	selectedPath, cancelled, err = PickFolderWithOptions(context.Background(), cancelErrRunner, `c:\Programming`, "windows", noLookup)
 	if err != nil || !cancelled || selectedPath != "" {
 		t.Fatalf("exit 1 = (%q, %v, %v), want cancelled=true", selectedPath, cancelled, err)
 	}
 
 	macCancelRunner := &pickerTestRunner{output: []byte("User canceled."), err: errors.New("exit status 1")}
-	selectedPath, cancelled, err = PickFolder(context.Background(), macCancelRunner, `/tmp`)
+	selectedPath, cancelled, err = PickFolderWithOptions(context.Background(), macCancelRunner, `/tmp`, "darwin", noLookup)
 	if err != nil || !cancelled || selectedPath != "" {
 		t.Fatalf("mac cancel = (%q, %v, %v), want cancelled=true", selectedPath, cancelled, err)
+	}
+
+	linuxZenityRunner := &pickerTestRunner{output: []byte("/home/dev/home-repo\n")}
+	selectedPath, cancelled, err = PickFolderWithOptions(
+		context.Background(),
+		linuxZenityRunner,
+		"/home/dev",
+		"linux",
+		func(name string) (string, error) {
+			if name == "zenity" {
+				return "/usr/bin/zenity", nil
+			}
+			return "", errors.New("not found")
+		},
+	)
+	if err != nil || cancelled || selectedPath != "/home/dev/home-repo" {
+		t.Fatalf("linux zenity = (%q, %v, %v), want path", selectedPath, cancelled, err)
 	}
 }

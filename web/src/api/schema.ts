@@ -7,6 +7,7 @@ import type {
   CheckConclusion,
   CommitSummary,
   CompactSessionResult,
+  DailyTelemetry,
   DecisionChoice,
   DecisionGroup,
   DecisionItem,
@@ -15,6 +16,8 @@ import type {
   FolderPickResult,
   Handoff,
   HandoffKind,
+  HarnessTelemetry,
+  ModelTelemetry,
   Note,
   PRCheck,
   PRComment,
@@ -23,6 +26,7 @@ import type {
   RadarSnapshot,
   RemoteBranchView,
   RepoStatus,
+  SessionCostSummary,
   SessionEvent,
   SessionEventKind,
   SessionState,
@@ -30,9 +34,11 @@ import type {
   SessionTimeline,
   Snapshot,
   SpawnLaneResult,
+  SteerSessionResult,
   SweepResult,
   SweepSessionsResponse,
   SweepableSession,
+  TelemetrySnapshot,
   Ticket,
   TicketStage,
   WorkingTreeInspection,
@@ -756,5 +762,128 @@ export function parseSessionTimeline(raw: unknown): SessionTimeline {
     sessionId: readString(raw, "sessionId"),
     surface: parseSessionSurface(readOptionalString(raw, "surface")),
     events: Array.isArray(eventsRaw) ? eventsRaw.map(parseSessionEvent) : [],
+  };
+}
+
+export function parseSteerSessionResult(raw: unknown): SteerSessionResult {
+  if (!isRecord(raw)) {
+    throw new Error("Steer session response must be an object");
+  }
+  return {
+    sent: readBoolean(raw, "sent"),
+    sessionId: readString(raw, "sessionId"),
+    output: readOptionalString(raw, "output") ?? "",
+  };
+}
+
+function parseHarnessKind(value: string): "claude" | "codex" | "antigravity" {
+  if (value === "codex") {
+    return "codex";
+  }
+  if (value === "antigravity") {
+    return "antigravity";
+  }
+  return "claude";
+}
+
+function parseDailyTelemetry(value: unknown): DailyTelemetry {
+  if (!isRecord(value)) {
+    throw new Error("Expected daily telemetry object");
+  }
+  return {
+    date: readString(value, "date"),
+    claudeCostUsd: readNumber(value, "claudeCostUsd"),
+    codexCostUsd: readNumber(value, "codexCostUsd"),
+    antigravityCostUsd: readNumber(value, "antigravityCostUsd"),
+    totalCostUsd: readNumber(value, "totalCostUsd"),
+    cacheSavingsUsd: readNumber(value, "cacheSavingsUsd"),
+    inputTokens: readNumber(value, "inputTokens"),
+    cacheReadTokens: readNumber(value, "cacheReadTokens"),
+    cacheCreationTokens: readNumber(value, "cacheCreationTokens"),
+    outputTokens: readNumber(value, "outputTokens"),
+    sessionsCount: readNumber(value, "sessionsCount"),
+  };
+}
+
+function parseHarnessTelemetry(value: unknown): HarnessTelemetry {
+  if (!isRecord(value)) {
+    throw new Error("Expected harness telemetry object");
+  }
+  return {
+    harness: parseHarnessKind(readString(value, "harness")),
+    sessionsCount: readNumber(value, "sessionsCount"),
+    inputTokens: readNumber(value, "inputTokens"),
+    cacheReadTokens: readNumber(value, "cacheReadTokens"),
+    cacheCreationTokens: readNumber(value, "cacheCreationTokens"),
+    outputTokens: readNumber(value, "outputTokens"),
+    totalTokens: readNumber(value, "totalTokens"),
+    estimatedCostUsd: readNumber(value, "estimatedCostUsd"),
+    cacheSavingsUsd: readNumber(value, "cacheSavingsUsd"),
+    cacheHitRatio: readNumber(value, "cacheHitRatio"),
+  };
+}
+
+function parseModelTelemetry(value: unknown): ModelTelemetry {
+  if (!isRecord(value)) {
+    throw new Error("Expected model telemetry object");
+  }
+  return {
+    harness: parseHarnessKind(readString(value, "harness")),
+    model: readString(value, "model"),
+    sessionsCount: readNumber(value, "sessionsCount"),
+    totalTokens: readNumber(value, "totalTokens"),
+    estimatedCostUsd: readNumber(value, "estimatedCostUsd"),
+    cacheSavingsUsd: readNumber(value, "cacheSavingsUsd"),
+  };
+}
+
+function parseSessionCostSummary(value: unknown): SessionCostSummary {
+  if (!isRecord(value)) {
+    throw new Error("Expected session cost summary object");
+  }
+  return {
+    harness: parseHarnessKind(readString(value, "harness")),
+    surface: parseSessionSurface(readOptionalString(value, "surface")),
+    sessionId: readString(value, "sessionId"),
+    shortId: readString(value, "shortId"),
+    title: readString(value, "title"),
+    matchedRepo: readOptionalString(value, "matchedRepo"),
+    belongsToWorkspace: readBoolean(value, "belongsToWorkspace"),
+    model: readOptionalString(value, "model"),
+    inputTokens: readNumber(value, "inputTokens"),
+    cacheReadTokens: readNumber(value, "cacheReadTokens"),
+    cacheCreationTokens: readNumber(value, "cacheCreationTokens"),
+    outputTokens: readNumber(value, "outputTokens"),
+    totalTokens: readNumber(value, "totalTokens"),
+    estimatedCostUsd: readNumber(value, "estimatedCostUsd"),
+    cacheSavingsUsd: readNumber(value, "cacheSavingsUsd"),
+    lastActivityAt: readString(value, "lastActivityAt"),
+  };
+}
+
+export function parseTelemetrySnapshot(raw: unknown): TelemetrySnapshot {
+  if (!isRecord(raw)) {
+    throw new Error("Telemetry response must be an object");
+  }
+  const dailyRaw = raw["daily"];
+  const byHarnessRaw = raw["byHarness"];
+  const byModelRaw = raw["byModel"];
+  const topSessionsRaw = raw["topSessions"];
+  return {
+    days: readNumber(raw, "days"),
+    totalCostUsd: readNumber(raw, "totalCostUsd"),
+    totalCacheSavingsUsd: readNumber(raw, "totalCacheSavingsUsd"),
+    cacheHitRatio: readNumber(raw, "cacheHitRatio"),
+    totalInputTokens: readNumber(raw, "totalInputTokens"),
+    totalCacheReadTokens: readNumber(raw, "totalCacheReadTokens"),
+    totalCacheCreationTokens: readNumber(raw, "totalCacheCreationTokens"),
+    totalOutputTokens: readNumber(raw, "totalOutputTokens"),
+    totalTokens: readNumber(raw, "totalTokens"),
+    sessionsCount: readNumber(raw, "sessionsCount"),
+    daily: Array.isArray(dailyRaw) ? dailyRaw.map(parseDailyTelemetry) : [],
+    byHarness: Array.isArray(byHarnessRaw) ? byHarnessRaw.map(parseHarnessTelemetry) : [],
+    byModel: Array.isArray(byModelRaw) ? byModelRaw.map(parseModelTelemetry) : [],
+    topSessions: Array.isArray(topSessionsRaw) ? topSessionsRaw.map(parseSessionCostSummary) : [],
+    generatedAt: readString(raw, "generatedAt"),
   };
 }

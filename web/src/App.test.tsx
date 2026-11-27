@@ -11,6 +11,8 @@ import type {
   FilePreview,
   PRDetails,
   RadarSnapshot,
+  SteerSessionResult,
+  TelemetrySnapshot,
   SessionTimeline,
   Snapshot,
   SpawnLaneResult,
@@ -414,6 +416,23 @@ function createFakeClient(): {
         },
       ],
     } satisfies SessionTimeline),
+    fetchTelemetry: vi.fn().mockResolvedValue({
+      days: 7,
+      totalCostUsd: 4.5,
+      totalCacheSavingsUsd: 7.2,
+      cacheHitRatio: 0.82,
+      totalInputTokens: 100000,
+      totalCacheReadTokens: 800000,
+      totalCacheCreationTokens: 50000,
+      totalOutputTokens: 25000,
+      totalTokens: 975000,
+      sessionsCount: 2,
+      daily: [],
+      byHarness: [],
+      byModel: [],
+      topSessions: [],
+      generatedAt: "2026-11-27T15:00:00Z",
+    } satisfies TelemetrySnapshot),
     fetchSweepSessions: vi.fn().mockResolvedValue({
       sessions: [
         {
@@ -441,6 +460,11 @@ function createFakeClient(): {
     openInEditor,
     openInTerminal,
     compactSession,
+    steerSession: vi.fn().mockResolvedValue({
+      sent: true,
+      sessionId: "404431b3-0000",
+      output: "Steered cleanly",
+    } satisfies SteerSessionResult),
     setAutoCompact,
     gitFetch,
     spawnLane,
@@ -542,7 +566,7 @@ describe("App", () => {
 
     await user.click(within(workspace).getByRole("tab", { name: /^Diff & Commits$/i }));
     expect(await within(workspace).findByText("ratings.ts")).toBeVisible();
-    expect(within(workspace).getByText("+return activeSkaters;")).toBeVisible();
+    expect(workspace.querySelector(".diff-line-add")).toHaveTextContent("+return activeSkaters;");
 
     await user.click(within(workspace).getByRole("tab", { name: /PR & CI \(#229\)/i }));
     expect(await within(workspace).findByText("vitest-ci")).toBeVisible();
@@ -672,5 +696,11 @@ describe("App", () => {
       createWorktree: true,
       launchTerminal: true,
     });
+
+    await user.keyboard("{Control>}k{/Control}");
+    const palette = await screen.findByRole("dialog", { name: "Command palette" });
+    await user.type(within(palette).getByRole("searchbox", { name: "Command search" }), "Telemetry");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("$4.50")).toBeVisible();
   });
 });

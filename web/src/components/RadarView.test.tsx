@@ -14,6 +14,7 @@ function createTimelineStubClient(
     fetchSnapshot: unexpectedCall,
     fetchRadar: unexpectedCall,
     fetchSessionTimeline,
+    fetchTelemetry: unexpectedCall,
     fetchSweepSessions: unexpectedCall,
     fetchFilePreview: unexpectedCall,
     fetchGitInspect: unexpectedCall,
@@ -22,6 +23,7 @@ function createTimelineStubClient(
     openInEditor: async () => undefined,
     openInTerminal: async () => undefined,
     compactSession: unexpectedCall,
+    steerSession: unexpectedCall,
     setAutoCompact: unexpectedCall,
     gitFetch: async () => undefined,
     spawnLane: unexpectedCall,
@@ -232,5 +234,62 @@ describe("RadarView context bar controls", () => {
     expect(await screen.findByText("server.go")).toBeVisible();
     expect(screen.getByText("Check SSE endpoint")).toBeVisible();
     expect(fetchSessionTimeline).toHaveBeenCalledWith("claude", session.sessionId);
+  });
+
+  it("supports quick steering prompts, working tree diff tab, and fleet board mode", async () => {
+    const user = userEvent.setup();
+    const session = buildSession({ harness: "claude", surface: "cli" });
+    const onSteerSession = vi.fn().mockResolvedValue(undefined);
+    const fetchGitInspect = vi.fn().mockResolvedValue({
+      path: session.cwd,
+      branch: "feat/demo",
+      ahead: 1,
+      behind: 0,
+      files: [
+        {
+          path: "server.go",
+          indexStatus: " ",
+          worktreeStatus: "M",
+          kind: "modified",
+          staged: false,
+          unstaged: true,
+        },
+      ],
+      commits: [],
+      diffStat: "server.go | 2 +-",
+      diff: "diff --git a/server.go b/server.go\n+func steer() {}\n",
+      diffTruncated: false,
+    });
+    const stubClient: CockpitClient = {
+      ...createTimelineStubClient(
+        vi.fn().mockResolvedValue({
+          harness: "claude",
+          sessionId: session.sessionId,
+          events: [],
+        }),
+      ),
+      fetchGitInspect,
+    };
+
+    render(
+      <RadarView
+        radar={buildSnapshot(session)}
+        client={stubClient}
+        onCopyResume={vi.fn()}
+        onOpenEditor={vi.fn()}
+        onSteerSession={onSteerSession}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(screen.getByRole("button", { name: "Send prompt" }));
+    expect(onSteerSession).toHaveBeenCalledWith(session, "Continue");
+
+    await user.click(screen.getByRole("tab", { name: "Working Tree Diff" }));
+    expect(await screen.findByText(/func/)).toBeVisible();
+    expect(fetchGitInspect).toHaveBeenCalledWith(session.cwd);
+
+    await user.click(screen.getByRole("button", { name: "Fleet Board" }));
+    expect(screen.getByRole("region", { name: "Agent fleet board" })).toBeVisible();
   });
 });

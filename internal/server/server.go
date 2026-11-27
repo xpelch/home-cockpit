@@ -151,6 +151,14 @@ type compactSessionRequest struct {
 	Path      string `json:"path,omitempty"`
 }
 
+type steerSessionRequest struct {
+	Harness   string `json:"harness"`
+	Surface   string `json:"surface,omitempty"`
+	SessionID string `json:"sessionId"`
+	Path      string `json:"path,omitempty"`
+	Prompt    string `json:"prompt"`
+}
+
 type autoCompactRequest struct {
 	Harness       string `json:"harness"`
 	Percent       int    `json:"percent"`
@@ -200,10 +208,21 @@ type Options struct {
 	PRFetcher      *prstatus.Fetcher
 	Radar          *radar.Scanner
 	Runner         gitinfo.CommandRunner
+	PickFolderFn   func(ctx context.Context, initialDir string) (string, bool, error)
 	StaticFS       fs.FS
 	Logger         *slog.Logger
 	Token          string
 	StreamInterval time.Duration
+}
+
+type telemetryCacheKey struct {
+	homeRoot string
+	days     int
+}
+
+type telemetryCacheEntry struct {
+	snapshot  radar.TelemetrySnapshot
+	fetchedAt time.Time
 }
 
 // Server serves the JSON API and embedded SPA over loopback HTTP.
@@ -215,6 +234,8 @@ type Server struct {
 	autoCompactMu      sync.Mutex
 	autoCompactedTurns map[string]string
 	compactErrors      map[string]string
+	telemetryMu        sync.Mutex
+	telemetryCache     map[telemetryCacheKey]telemetryCacheEntry
 	homeRoot           string
 	config             workspace.Config
 	registryPath       string
@@ -224,6 +245,7 @@ type Server struct {
 	prFetcher      *prstatus.Fetcher
 	radar          *radar.Scanner
 	runner         gitinfo.CommandRunner
+	pickFolderFn   func(ctx context.Context, initialDir string) (string, bool, error)
 	staticFS       fs.FS
 	logger         *slog.Logger
 	token          string
@@ -263,10 +285,12 @@ func New(options Options) (*Server, error) {
 		registryPath:       options.RegistryPath,
 		autoCompactedTurns: make(map[string]string),
 		compactErrors:      make(map[string]string),
+		telemetryCache:     make(map[telemetryCacheKey]telemetryCacheEntry),
 		inspector:          options.Inspector,
 		prFetcher:          options.PRFetcher,
 		radar:              radarScanner,
 		runner:             options.Runner,
+		pickFolderFn:       options.PickFolderFn,
 		staticFS:           options.StaticFS,
 		logger:             logger,
 		token:              token,
@@ -297,6 +321,7 @@ func (srv *Server) registerRoutes() {
 	srv.mux.HandleFunc("GET /api/snapshot", srv.handleSnapshot)
 	srv.mux.HandleFunc("GET /api/radar", srv.handleRadar)
 	srv.mux.HandleFunc("GET /api/radar/timeline", srv.handleRadarTimeline)
+	srv.mux.HandleFunc("GET /api/radar/telemetry", srv.handleRadarTelemetry)
 	srv.mux.HandleFunc("GET /api/events", srv.handleEvents)
 	srv.mux.HandleFunc("GET /api/sweep/sessions", srv.handleSweepSessions)
 	srv.mux.HandleFunc("GET /api/git/inspect", srv.handleGitInspect)
@@ -305,6 +330,7 @@ func (srv *Server) registerRoutes() {
 	srv.mux.HandleFunc("POST /api/actions/open-editor", srv.handleOpenEditor)
 	srv.mux.HandleFunc("POST /api/actions/open-terminal", srv.handleOpenTerminal)
 	srv.mux.HandleFunc("POST /api/actions/compact-session", srv.handleCompactSession)
+	srv.mux.HandleFunc("POST /api/actions/steer-session", srv.handleSteerSession)
 	srv.mux.HandleFunc("POST /api/actions/auto-compact", srv.handleAutoCompact)
 	srv.mux.HandleFunc("POST /api/actions/git-fetch", srv.handleGitFetch)
 	srv.mux.HandleFunc("POST /api/actions/spawn-lane", srv.handleSpawnLane)
@@ -535,6 +561,50 @@ func (srv *Server) handleRadarTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, timeline)
+}
+
+const telemetryCacheTTL = 30 * time.Second
+
+func (srv *Server) handleRadarTelemetry(w http.ResponseWriter, r *http.Request) {
+	days := 7
+	if rawDays := strings.TrimSpace(r.URL.Query().Get("days")); rawDays != "" {
+		parsedDays, err := strconv.Atoi(rawDays)
+		if err != nil || parsedDays <= 0 || parsedDays > 30 {
+			writeJSONError(w, http.StatusBadRequest, "days must be between 1 and 30")
+			return
+		}
+		days = parsedDays
+	}
+	forceRefresh := r.URL.Query().Get("refresh") == "1"
+
+	srv.mu.RLock()
+	homeRoot := srv.homeRoot
+	config := srv.config
+	worktreePaths := append([]string(nil), srv.lastWorktreePaths...)
+	srv.mu.RUnlock()
+
+	cacheKey := telemetryCacheKey{homeRoot: homeRoot, days: days}
+	if !forceRefresh {
+		srv.telemetryMu.Lock()
+		cached, found := srv.telemetryCache[cacheKey]
+		srv.telemetryMu.Unlock()
+		if found && time.Since(cached.fetchedAt) < telemetryCacheTTL {
+			writeJSON(w, http.StatusOK, cached.snapshot)
+			return
+		}
+	}
+
+	repos, _ := workspace.ParseRepositories(homeRoot, config)
+	telemetry := srv.radar.ComputeTelemetry(r.Context(), homeRoot, repos, worktreePaths, days)
+
+	srv.telemetryMu.Lock()
+	srv.telemetryCache[cacheKey] = telemetryCacheEntry{
+		snapshot:  telemetry,
+		fetchedAt: time.Now(),
+	}
+	srv.telemetryMu.Unlock()
+
+	writeJSON(w, http.StatusOK, telemetry)
 }
 
 func (srv *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -1063,6 +1133,57 @@ func (srv *Server) handleCompactSession(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+func (srv *Server) handleSteerSession(w http.ResponseWriter, r *http.Request) {
+	if !srv.isAuthorizedMutation(r) {
+		writeJSONError(w, http.StatusForbidden, "invalid session token or origin")
+		return
+	}
+
+	homeRoot, config := srv.activeWorkspace()
+
+	var payload steerSessionRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&payload); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+
+	if strings.TrimSpace(payload.Harness) == "antigravity" && strings.TrimSpace(payload.Surface) == "app" {
+		writeJSONError(w, http.StatusBadRequest, "Antigravity App desktop sessions must receive follow-up prompts inside the app")
+		return
+	}
+
+	workingDir := homeRoot
+	if strings.TrimSpace(payload.Path) != "" {
+		allowedRoots, err := srv.resolveAllowedRoots(r.Context(), homeRoot, config)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "unable to resolve workspace roots")
+			return
+		}
+		target := payload.Path
+		if !filepath.IsAbs(filepath.FromSlash(target)) {
+			target = filepath.Join(homeRoot, filepath.FromSlash(target))
+		}
+		resolved, err := actions.ResolveWithinAllowedRoots(target, allowedRoots)
+		if err != nil {
+			writeJSONError(w, http.StatusForbidden, "path is outside allowed workspace roots")
+			return
+		}
+		workingDir = resolved
+	}
+
+	output, err := actions.SteerSession(r.Context(), srv.runner, payload.Harness, payload.SessionID, workingDir, payload.Prompt)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sent":      true,
+		"sessionId": payload.SessionID,
+		"output":    output,
+	})
+}
+
 func (srv *Server) handleAutoCompact(w http.ResponseWriter, r *http.Request) {
 	if !srv.isAuthorizedMutation(r) {
 		writeJSONError(w, http.StatusForbidden, "invalid session token or origin")
@@ -1560,7 +1681,13 @@ func (srv *Server) handleWorkspacePick(w http.ResponseWriter, r *http.Request) {
 		srv.pickerMu.Unlock()
 	}()
 
-	selectedPath, cancelled, err := actions.PickFolder(pickCtx, srv.runner, initialDir)
+	pickFn := srv.pickFolderFn
+	if pickFn == nil {
+		pickFn = func(ctx context.Context, dir string) (string, bool, error) {
+			return actions.PickFolder(ctx, srv.runner, dir)
+		}
+	}
+	selectedPath, cancelled, err := pickFn(pickCtx, initialDir)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(pickCtx.Err(), context.Canceled) {
 			writeJSON(w, http.StatusOK, map[string]any{

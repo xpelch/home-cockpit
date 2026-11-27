@@ -30,5 +30,6 @@ describe("urlState", () => {
     expect(parsed.activeTab).toBe("needs-you");
     expect(parsed.stageFilter).toBe("all");
     expect(parsed.hideMerged).toBe(true);
+    expect(parseUrlState("?tab=telemetry").activeTab).toBe("telemetry");
   });
 });

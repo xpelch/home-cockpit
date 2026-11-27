@@ -87,20 +87,37 @@ func PickFolder(
 	runner gitinfo.CommandRunner,
 	initialDir string,
 ) (string, bool, error) {
+	return PickFolderWithOptions(ctx, runner, initialDir, runtime.GOOS, exec.LookPath)
+}
+
+// PickFolderWithOptions opens an OS-native folder dialog using explicit OS and binary lookup hooks.
+func PickFolderWithOptions(
+	ctx context.Context,
+	runner gitinfo.CommandRunner,
+	initialDir string,
+	goos string,
+	lookPath func(string) (string, error),
+) (string, bool, error) {
 	hasPwsh := false
 	hasZenity := false
 	hasKdialog := false
-	if runtime.GOOS == "windows" {
-		_, pwshErr := exec.LookPath("pwsh")
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+
+	switch goos {
+	case "windows":
+		_, pwshErr := lookPath("pwsh")
 		hasPwsh = pwshErr == nil
-	} else if runtime.GOOS != "darwin" {
-		_, zenityErr := exec.LookPath("zenity")
+	case "darwin":
+	default:
+		_, zenityErr := lookPath("zenity")
 		hasZenity = zenityErr == nil
-		_, kdialogErr := exec.LookPath("kdialog")
+		_, kdialogErr := lookPath("kdialog")
 		hasKdialog = kdialogErr == nil
 	}
 
-	executable, args, err := BuildFolderPickerCommand(runtime.GOOS, initialDir, hasPwsh, hasZenity, hasKdialog)
+	executable, args, err := BuildFolderPickerCommand(goos, initialDir, hasPwsh, hasZenity, hasKdialog)
 	if err != nil {
 		return "", false, err
 	}

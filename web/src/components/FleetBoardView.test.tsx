@@ -1,0 +1,56 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import type { AgentSession } from "../domain/types";
+import { FleetBoardView } from "./FleetBoardView";
+
+function buildSession(overrides: Partial<AgentSession>): AgentSession {
+  return {
+    harness: "claude",
+    surface: "cli",
+    sessionId: "sess-default",
+    shortId: "sess-def",
+    title: "Session",
+    cwd: "c:/Programming/demo",
+    matchedRepo: "demo",
+    belongsToWorkspace: true,
+    contextTokens: 50000,
+    contextWindow: 1000000,
+    totalTokens: 50000,
+    cacheTtlMinutes: 60,
+    lastActivityAt: new Date().toISOString(),
+    cacheRemainingSec: 1200,
+    state: "active",
+    activityPhase: "idle",
+    resumeCommand: "claude --resume sess-default",
+    ...overrides,
+  };
+}
+
+describe("FleetBoardView", () => {
+  it("groups sessions into columns by phase and lets user inspect a session", async () => {
+    const user = userEvent.setup();
+    const onSelectSession = vi.fn();
+    const sessions: readonly AgentSession[] = [
+      buildSession({ sessionId: "s-wait", title: "Waiting task", activityPhase: "waiting-input" }),
+      buildSession({ sessionId: "s-run", title: "Running task", activityPhase: "running-tool", activeTool: "Edit" }),
+      buildSession({ sessionId: "s-warm", title: "Warm task", activityPhase: "idle", state: "expiring" }),
+      buildSession({ sessionId: "s-idle", title: "Idle task", activityPhase: "idle", state: "idle" }),
+    ];
+
+    render(<FleetBoardView sessions={sessions} onSelectSession={onSelectSession} />);
+
+    const waitingCol = screen.getByRole("region", { name: "Waiting on you" });
+    const runningCol = screen.getByRole("region", { name: "Running" });
+    const warmCol = screen.getByRole("region", { name: "Warm / Expiring" });
+    const idleCol = screen.getByRole("region", { name: "Idle / Cold" });
+
+    expect(within(waitingCol).getByText("Waiting task")).toBeVisible();
+    expect(within(runningCol).getByText("Running task")).toBeVisible();
+    expect(within(warmCol).getByText("Warm task")).toBeVisible();
+    expect(within(idleCol).getByText("Idle task")).toBeVisible();
+
+    await user.click(within(waitingCol).getByRole("button", { name: "Inspect" }));
+    expect(onSelectSession).toHaveBeenCalledWith("s-wait");
+  });
+});
