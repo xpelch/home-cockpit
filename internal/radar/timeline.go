@@ -28,6 +28,7 @@ type SessionEvent struct {
 	ToolName string    `json:"toolName,omitempty"`
 	Target   string    `json:"target,omitempty"`
 	Summary  string    `json:"summary,omitempty"`
+	Detail   string    `json:"detail,omitempty"`
 	Tokens   int       `json:"tokens,omitempty"`
 }
 
@@ -233,10 +234,13 @@ func parseClaudeTimelineLines(lines []string) []SessionEvent {
 		if isSyntheticClaudeMessage(parsed) {
 			_, _, snippet, _ := parseClaudeMessageTelemetry(parsed.Type, parsed.Message.Content)
 			if snippet != "" {
+				var rawErr string
+				_ = json.Unmarshal(parsed.Message.Content, &rawErr)
 				events = append(events, SessionEvent{
 					Kind:    "error",
 					At:      eventTime,
 					Summary: snippet,
+					Detail:  compactDetail(rawErr, snippet),
 				})
 			}
 			continue
@@ -261,6 +265,7 @@ func parseClaudeTimelineLines(lines []string) []SessionEvent {
 					Kind:    kind,
 					At:      eventTime,
 					Summary: cleaned,
+					Detail:  compactDetail(plainText, cleaned),
 					Tokens:  tokens,
 				})
 			}
@@ -284,17 +289,20 @@ func parseClaudeTimelineLines(lines []string) []SessionEvent {
 						Kind:    kind,
 						At:      eventTime,
 						Summary: cleaned,
+						Detail:  compactDetail(block.Text, cleaned),
 						Tokens:  tokens,
 					})
 				}
 			case "tool_use":
 				if block.Name != "" {
-					target := extractStringArg(block.Input, "file_path", "path", "command", "pattern", "query")
+					rawTarget := extractStringArg(block.Input, "file_path", "path", "command", "pattern", "query")
+					shortTarget := compactTarget(rawTarget)
 					events = append(events, SessionEvent{
 						Kind:     "tool",
 						At:       eventTime,
 						ToolName: block.Name,
-						Target:   compactTarget(target),
+						Target:   shortTarget,
+						Detail:   compactDetail(rawTarget, shortTarget),
 						Tokens:   tokens,
 					})
 				}
@@ -330,6 +338,7 @@ func parseCodexTimelineLines(lines []string) []SessionEvent {
 						Kind:    "user",
 						At:      eventTime,
 						Summary: summary,
+						Detail:  compactDetail(event.Message, summary),
 					})
 				}
 			case "agent_message":
@@ -338,6 +347,7 @@ func parseCodexTimelineLines(lines []string) []SessionEvent {
 						Kind:    "assistant",
 						At:      eventTime,
 						Summary: summary,
+						Detail:  compactDetail(event.Message, summary),
 					})
 				}
 			}
@@ -349,11 +359,14 @@ func parseCodexTimelineLines(lines []string) []SessionEvent {
 			switch item.Type {
 			case "function_call":
 				if item.Name != "" {
+					rawTarget := extractCodexRawToolTarget(item.Arguments)
+					shortTarget := compactTarget(rawTarget)
 					events = append(events, SessionEvent{
 						Kind:     "tool",
 						At:       eventTime,
 						ToolName: item.Name,
-						Target:   extractCodexToolTarget(item.Arguments),
+						Target:   shortTarget,
+						Detail:   compactDetail(rawTarget, shortTarget),
 					})
 				}
 			case "message":
@@ -364,11 +377,13 @@ func parseCodexTimelineLines(lines []string) []SessionEvent {
 							textParts = append(textParts, part.Text)
 						}
 					}
-					if summary := compactSnippet(strings.Join(textParts, " ")); summary != "" {
+					joinedText := strings.Join(textParts, " ")
+					if summary := compactSnippet(joinedText); summary != "" {
 						events = append(events, SessionEvent{
 							Kind:    "assistant",
 							At:      eventTime,
 							Summary: summary,
+							Detail:  compactDetail(joinedText, summary),
 						})
 					}
 				}
@@ -403,6 +418,7 @@ func parseAntigravityTimelineLines(lines []string) []SessionEvent {
 					Kind:    "user",
 					At:      eventTime,
 					Summary: userText,
+					Detail:  compactDetail(parsed.Content, userText),
 				})
 			}
 		case "PLANNER_RESPONSE":
@@ -411,12 +427,14 @@ func parseAntigravityTimelineLines(lines []string) []SessionEvent {
 					if call.Name == "" {
 						continue
 					}
-					target := extractStringArg(call.Args, "Path", "path", "CommandLine", "Query", "query", "SearchPath")
+					rawTarget := extractStringArg(call.Args, "Path", "path", "CommandLine", "Query", "query", "SearchPath")
+					shortTarget := compactTarget(rawTarget)
 					events = append(events, SessionEvent{
 						Kind:     "tool",
 						At:       eventTime,
 						ToolName: call.Name,
-						Target:   compactTarget(target),
+						Target:   shortTarget,
+						Detail:   compactDetail(rawTarget, shortTarget),
 						Tokens:   tokens,
 					})
 				}
@@ -426,6 +444,7 @@ func parseAntigravityTimelineLines(lines []string) []SessionEvent {
 					Kind:    "assistant",
 					At:      eventTime,
 					Summary: summary,
+					Detail:  compactDetail(parsed.Content, summary),
 					Tokens:  tokens,
 				})
 			}
@@ -462,7 +481,7 @@ func extractStringArg(args map[string]json.RawMessage, keys ...string) string {
 	return ""
 }
 
-func extractCodexToolTarget(rawArguments string) string {
+func extractCodexRawToolTarget(rawArguments string) string {
 	if strings.TrimSpace(rawArguments) == "" {
 		return ""
 	}
@@ -470,7 +489,24 @@ func extractCodexToolTarget(rawArguments string) string {
 	if json.Unmarshal([]byte(rawArguments), &parsedArgs) != nil {
 		return ""
 	}
-	return compactTarget(extractStringArg(parsedArgs, "cmd", "command", "path", "file_path", "workdir"))
+	return extractStringArg(parsedArgs, "cmd", "command", "path", "file_path", "workdir")
+}
+
+func extractCodexToolTarget(rawArguments string) string {
+	return compactTarget(extractCodexRawToolTarget(rawArguments))
+}
+
+func compactDetail(raw string, preview string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == strings.TrimSpace(preview) {
+		return ""
+	}
+	const maxDetailRunes = 1800
+	runes := []rune(trimmed)
+	if len(runes) <= maxDetailRunes {
+		return trimmed
+	}
+	return string(runes[:maxDetailRunes-3]) + "..."
 }
 
 func compactTarget(raw string) string {

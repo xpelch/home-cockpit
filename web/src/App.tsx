@@ -134,6 +134,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const previousRadarRef = useRef<RadarSnapshot | null>(null);
   const [showCommandPalette, setShowCommandPalette] = useState<boolean>(false);
   const [showDailyDigest, setShowDailyDigest] = useState<boolean>(false);
+  const [focusMode, setFocusMode] = useState<boolean>(false);
   const [isSavingDigest, setIsSavingDigest] = useState<boolean>(false);
   const [isLiveConnected, setIsLiveConnected] = useState<boolean>(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
@@ -404,6 +405,12 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       if (event.key === "d" || event.key === "D") {
         event.preventDefault();
         setShowDailyDigest((current) => !current);
+        return;
+      }
+
+      if (event.key === "f" || event.key === "F") {
+        event.preventDefault();
+        setFocusMode((current) => !current);
         return;
       }
 
@@ -1141,6 +1148,14 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       onSelect: () => setShowDailyDigest(true),
     },
     {
+      id: "act-focus",
+      category: "Action",
+      title: focusMode ? "Exit Focus Mode" : "Toggle Focus Mode",
+      subtitle: "Hide or show the sidebar navigation for full-width diffs & boards",
+      shortcut: "f",
+      onSelect: () => setFocusMode((current) => !current),
+    },
+    {
       id: "act-refresh",
       category: "Action",
       title: "Refresh Snapshot & Radar",
@@ -1249,6 +1264,13 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       session.activityPhase === "thinking",
   ).length;
   const attentionSummary = computeAttentionSummary(radar, snapshotData.workspace.name);
+  const conflictRepos = snapshotData.repos.filter(
+    (repo) => (repo.fileConflicts?.length ?? 0) > 0,
+  );
+  const totalFileConflicts = conflictRepos.reduce(
+    (sum, repo) => sum + (repo.fileConflicts?.length ?? 0),
+    0,
+  );
 
   const sectionLabels: Readonly<Record<ActiveTab, string>> = {
     "needs-you": "Needs You",
@@ -1301,55 +1323,62 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
 
   return (
     <div
-      className="workbench-shell"
+      className={focusMode ? "workbench-shell workbench-shell-focus" : "workbench-shell"}
       style={{ "--sidebar-width": `${sidebarResize.width}px` }}
     >
-      <Header
-        snapshot={snapshotData}
-        partition={partition}
-        radar={radar}
-        activeTab={activeTab}
-        theme={theme}
-        alertsEnabled={alertsEnabled}
-        waitingAgentsCount={waitingAgentsCount}
-        isRefreshing={isRefreshing}
-        isLiveConnected={isLiveConnected}
-        onSelectTab={(tab) => {
-          setSelectedTicketKey(null);
-          setActiveTab(tab);
-        }}
-        onToggleTheme={() =>
-          setTheme((current) => (current === "light" ? "dark" : "light"))
-        }
-        onToggleAlerts={() => void handleToggleAlerts()}
-        onRefresh={handleRefreshAll}
-        onSwitchWorkspace={(path) => void handleSwitchWorkspace(path)}
-        onPickWorkspace={handlePickWorkspace}
-        onOpenNewLane={() => {
-          setNewLaneInitialValues(null);
-          setSpawnLaneError(null);
-          setShowNewLaneModal(true);
-        }}
-        onOpenDailyDigest={() => setShowDailyDigest(true)}
-        onToggleShortcutsHelp={() => setShowShortcutsHelp((current) => !current)}
-      />
+      {!focusMode ? (
+        <>
+          <Header
+            snapshot={snapshotData}
+            partition={partition}
+            radar={radar}
+            activeTab={activeTab}
+            theme={theme}
+            alertsEnabled={alertsEnabled}
+            waitingAgentsCount={waitingAgentsCount}
+            isRefreshing={isRefreshing}
+            isLiveConnected={isLiveConnected}
+            onSelectTab={(tab) => {
+              setSelectedTicketKey(null);
+              setActiveTab(tab);
+            }}
+            onToggleTheme={() =>
+              setTheme((current) => (current === "light" ? "dark" : "light"))
+            }
+            onToggleAlerts={() => void handleToggleAlerts()}
+            onRefresh={handleRefreshAll}
+            onSwitchWorkspace={(path) => void handleSwitchWorkspace(path)}
+            onPickWorkspace={handlePickWorkspace}
+            onOpenNewLane={() => {
+              setNewLaneInitialValues(null);
+              setSpawnLaneError(null);
+              setShowNewLaneModal(true);
+            }}
+            onOpenDailyDigest={() => setShowDailyDigest(true)}
+            onToggleFocusMode={() => setFocusMode((current) => !current)}
+            onToggleShortcutsHelp={() => setShowShortcutsHelp((current) => !current)}
+          />
 
-      <ResizeHandle
-        label="Resize navigation sidebar"
-        width={sidebarResize.width}
-        minWidth={180}
-        maxWidth={400}
-        isDragging={sidebarResize.isDragging}
-        onPointerDown={sidebarResize.startResize}
-        onStep={sidebarResize.adjustBy}
-        onReset={sidebarResize.resetWidth}
-      />
+          <ResizeHandle
+            label="Resize navigation sidebar"
+            width={sidebarResize.width}
+            minWidth={180}
+            maxWidth={400}
+            isDragging={sidebarResize.isDragging}
+            onPointerDown={sidebarResize.startResize}
+            onStep={sidebarResize.adjustBy}
+            onReset={sidebarResize.resetWidth}
+          />
+        </>
+      ) : null}
 
       <main className="workbench-main">
         <ContextBar
           workspaceName={snapshotData.workspace.name}
           sectionLabel={sectionLabels[activeTab]}
           detailLabel={breadcrumbDetail}
+          focusMode={focusMode}
+          fileConflictsCount={totalFileConflicts}
           waitingAgentsCount={waitingAgentsCount}
           runningAgentsCount={runningAgentsCount}
           expiringCacheCount={attentionSummary.expiringSoonCount}
@@ -1358,6 +1387,14 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
             setActiveTab("needs-you");
           }}
           onClearDetail={clearBreadcrumbDetail}
+          onToggleFocusMode={() => setFocusMode((current) => !current)}
+          onJumpToConflicts={() => {
+            setSelectedTicketKey(null);
+            if (conflictRepos[0]) {
+              setSelectedRepoPath(conflictRepos[0].path);
+            }
+            setActiveTab("repos");
+          }}
           onJumpToWaitingAgents={() => {
             setSelectedTicketKey(null);
             setRadarStatusFilter("waiting");
@@ -1392,6 +1429,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               radar={radar}
               handoffs={snapshotState.data.handoffs}
               tickets={snapshotState.data.tickets}
+              repos={snapshotState.data.repos}
               selectedTicketKey={selectedTicketKey}
               masterWidth={masterResize.width}
               masterResizeHandle={masterResizeHandle}
@@ -1664,6 +1702,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               <div>Open New Lane dialog</div>
               <div><kbd>d</kbd></div>
               <div>Open Daily Engineering Digest</div>
+              <div><kbd>f</kbd></div>
+              <div>Toggle Focus Mode (hide sidebar)</div>
               <div><kbd>e</kbd> / <kbd>t</kbd> / <kbd>c</kbd></div>
               <div>Open VS Code / Terminal / Compact active target</div>
               <div><kbd>?</kbd></div>

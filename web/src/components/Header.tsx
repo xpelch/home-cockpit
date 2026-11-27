@@ -37,6 +37,7 @@ interface HeaderProps {
   readonly onPickWorkspace?: () => Promise<boolean>;
   readonly onOpenNewLane?: () => void;
   readonly onOpenDailyDigest?: () => void;
+  readonly onToggleFocusMode?: () => void;
   readonly onToggleShortcutsHelp?: () => void;
 }
 
@@ -58,6 +59,7 @@ export function Header({
   onPickWorkspace,
   onOpenNewLane,
   onOpenDailyDigest,
+  onToggleFocusMode,
   onToggleShortcutsHelp,
 }: HeaderProps): ReactNode {
   const [showCustomPath, setShowCustomPath] = useState<boolean>(false);
@@ -116,6 +118,13 @@ export function Header({
       id: "digest",
       label: "Daily digest (d)",
       onSelect: onOpenDailyDigest,
+    });
+  }
+  if (onToggleFocusMode) {
+    settingsMenuItems.push({
+      id: "focus",
+      label: "Focus mode (f)",
+      onSelect: onToggleFocusMode,
     });
   }
   if (onToggleShortcutsHelp) {

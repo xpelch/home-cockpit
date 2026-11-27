@@ -381,7 +381,12 @@ export function ReposView({
                         <span className={`status-dot status-dot-${dotTone}`} />
                         <strong style={{ color: "var(--ink)" }}>{repo.name}</strong>
                       </span>
-                      <span className={`stamp stamp-${dotTone}`}>{statusLabel}</span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                        {(repo.fileConflicts?.length ?? 0) > 0 ? (
+                          <span className="stamp stamp-hold">Conflict</span>
+                        ) : null}
+                        <span className={`stamp stamp-${dotTone}`}>{statusLabel}</span>
+                      </span>
                     </div>
                     <div className="master-item-top" style={{ marginTop: "2px" }}>
                       <span>{repo.branch || repo.rawPath}</span>
@@ -617,6 +622,19 @@ export function ReposView({
                 </div>
               </div>
             </div>
+
+            {(activeTarget.repo.fileConflicts?.length ?? 0) > 0 ? (
+              <div className="notice-banner notice-banner-error" role="alert">
+                <strong>Parallel edit conflict risk</strong> — same file touched across multiple
+                checkouts:{" "}
+                {activeTarget.repo.fileConflicts?.map((conflict, idx) => (
+                  <span key={conflict.file}>
+                    {idx > 0 ? "; " : ""}
+                    <code>{conflict.file}</code> ({conflict.branches.join(" vs ")})
+                  </span>
+                ))}
+              </div>
+            ) : null}
 
             {inspectState.status === "loading" ? (
               <p className="ledger-row-note">Inspecting git status and diff...</p>

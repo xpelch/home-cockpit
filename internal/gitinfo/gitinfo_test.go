@@ -146,3 +146,35 @@ func TestParseRemoteAndMergedBranches(t *testing.T) {
 		t.Fatalf("ParseMergedRemoteBranches = %v, want [feat/done]", merged)
 	}
 }
+
+func TestParsePorcelainDirtyFilesAndDetectFileConflicts(t *testing.T) {
+	mainOut := "## main\n M internal/app.go\nR  old.go -> renamed.go\n?? extra.txt\n"
+	mainFiles := ParsePorcelainDirtyFiles(mainOut)
+	if len(mainFiles) != 3 || mainFiles[0] != "internal/app.go" || mainFiles[1] != "renamed.go" {
+		t.Fatalf("unexpected dirty files: %v", mainFiles)
+	}
+
+	repoStatus := RepoStatus{
+		Name:       "demo",
+		Path:       "/repos/demo",
+		Branch:     "main",
+		DirtyFiles: mainFiles,
+		Worktrees: []WorktreeStatus{
+			{
+				Path:       "/repos/demo-feat",
+				Branch:     "feat/x",
+				DirtyFiles: []string{"internal/app.go", "other.go"},
+			},
+			{
+				Path:       "/repos/demo-clean",
+				Branch:     "feat/y",
+				DirtyFiles: []string{"unique.go"},
+			},
+		},
+	}
+
+	conflicts := DetectFileConflicts(repoStatus)
+	if len(conflicts) != 1 || conflicts[0].File != "internal/app.go" || len(conflicts[0].Branches) != 2 {
+		t.Fatalf("unexpected conflicts: %+v", conflicts)
+	}
+}

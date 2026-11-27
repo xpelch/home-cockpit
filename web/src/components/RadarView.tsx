@@ -798,6 +798,9 @@ export function RadarView({
     null,
   );
   const [diffRefreshCounter, setDiffRefreshCounter] = useState<number>(0);
+  const [expandedTimelineKeys, setExpandedTimelineKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [steerPrompt, setSteerPrompt] = useState<string>("");
   const [sessionPrefs, setSessionPrefs] = useState<SessionPreferences>(() => readSessionPrefs());
   const [selectedFleetIds, setSelectedFleetIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -956,6 +959,10 @@ export function RadarView({
 
   const activeSessionCwd = activeSession?.cwd;
   const activeSessionBelongs = activeSession?.belongsToWorkspace ?? false;
+
+  useEffect(() => {
+    setExpandedTimelineKeys(new Set());
+  }, [activeSessionID]);
 
   useEffect(() => {
     setSelectedDiffFile(null);
@@ -1899,41 +1906,81 @@ export function RadarView({
                     }
                     return (
                       <div className="timeline-list">
-                        {filteredEvents.map((eventItem, index) => (
-                          <div
-                            key={`${eventItem.kind}-${eventItem.at}-${index}`}
-                            className="timeline-item"
-                          >
-                            <div className="timeline-item-main">
-                              <div className="timeline-item-top">
-                                <span className={`timeline-kind timeline-kind-${eventItem.kind}`}>
-                                  {eventItem.kind.toUpperCase()}
-                                </span>
-                                {eventItem.toolName ? (
-                                  <span className="code-chip">{eventItem.toolName}</span>
-                                ) : null}
-                                {eventItem.target ? (
-                                  <span className="code-chip">{eventItem.target}</span>
-                                ) : null}
-                                {eventItem.tokens && eventItem.tokens > 0 ? (
-                                  <span className="ledger-row-note" style={{ margin: 0 }}>
-                                    {formatTokens(eventItem.tokens)} ctx
+                        {filteredEvents.map((eventItem, index) => {
+                          const eventKey = `${eventItem.kind}-${eventItem.at}-${index}`;
+                          const hasDetail = Boolean(eventItem.detail);
+                          const isExpanded = hasDetail && expandedTimelineKeys.has(eventKey);
+                          const innerContent = (
+                            <>
+                              <div className="timeline-item-main">
+                                <div className="timeline-item-top">
+                                  <span className={`timeline-kind timeline-kind-${eventItem.kind}`}>
+                                    {eventItem.kind.toUpperCase()}
                                   </span>
+                                  {eventItem.toolName ? (
+                                    <span className="code-chip">{eventItem.toolName}</span>
+                                  ) : null}
+                                  {eventItem.target ? (
+                                    <span className="code-chip">{eventItem.target}</span>
+                                  ) : null}
+                                  {eventItem.tokens && eventItem.tokens > 0 ? (
+                                    <span className="ledger-row-note" style={{ margin: 0 }}>
+                                      {formatTokens(eventItem.tokens)} ctx
+                                    </span>
+                                  ) : null}
+                                  {hasDetail ? (
+                                    <span className="timeline-expand-cue">
+                                      {isExpanded ? "▾" : "▸"}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {eventItem.summary ? (
+                                  <p className="timeline-summary">
+                                    <InlineMarkdown text={eventItem.summary} />
+                                  </p>
+                                ) : null}
+                                {isExpanded && eventItem.detail ? (
+                                  <pre className="timeline-detail">{eventItem.detail}</pre>
                                 ) : null}
                               </div>
-                              {eventItem.summary ? (
-                                <p className="timeline-summary">
-                                  <InlineMarkdown text={eventItem.summary} />
-                                </p>
+                              {eventItem.at ? (
+                                <span className="timeline-item-age">
+                                  {formatRelativeAge(eventItem.at)}
+                                </span>
                               ) : null}
+                            </>
+                          );
+
+                          if (hasDetail) {
+                            return (
+                              <button
+                                key={eventKey}
+                                type="button"
+                                aria-expanded={isExpanded}
+                                className="timeline-item timeline-item-expandable"
+                                onClick={() =>
+                                  setExpandedTimelineKeys((previous) => {
+                                    const next = new Set(previous);
+                                    if (next.has(eventKey)) {
+                                      next.delete(eventKey);
+                                    } else {
+                                      next.add(eventKey);
+                                    }
+                                    return next;
+                                  })
+                                }
+                              >
+                                {innerContent}
+                              </button>
+                            );
+                          }
+
+                          return (
+                            <div key={eventKey} className="timeline-item">
+                              {innerContent}
                             </div>
-                            {eventItem.at ? (
-                              <span className="timeline-item-age">
-                                {formatRelativeAge(eventItem.at)}
-                              </span>
-                            ) : null}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     );
                   })()}

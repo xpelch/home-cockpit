@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { ticketStageTooltip } from "../domain/badgeTooltips";
 import { stageStampTone } from "../domain/filters";
-import { isTicketMerged, type TriagePartition } from "../domain/triage";
+import { isTicketMerged, isTicketReadyToMerge, type TriagePartition } from "../domain/triage";
 import type {
   AgentSession,
   DecisionChoice,
@@ -9,6 +9,7 @@ import type {
   Handoff,
   OpenTerminalInput,
   RadarSnapshot,
+  RepoStatus,
   SaveDecisionInput,
   Ticket,
 } from "../domain/types";
@@ -20,6 +21,7 @@ interface NeedsYouViewProps {
   readonly radar: RadarSnapshot | null;
   readonly handoffs: readonly Handoff[];
   readonly tickets: readonly Ticket[];
+  readonly repos?: readonly RepoStatus[];
   readonly selectedTicketKey?: string | null;
   readonly masterWidth?: number;
   readonly masterResizeHandle?: ReactNode;
@@ -271,6 +273,7 @@ export function NeedsYouView({
   radar,
   handoffs,
   tickets,
+  repos = [],
   selectedTicketKey,
   masterWidth,
   masterResizeHandle,
@@ -406,6 +409,9 @@ export function NeedsYouView({
           <Tooltip content={ticketStageTooltip(ticket.stage)}>
             <span className={`stamp stamp-${tone}`}>{ticket.stageLabel}</span>
           </Tooltip>
+          {isTicketReadyToMerge(ticket, repos) ? (
+            <span className="stamp stamp-ok">Ready to merge</span>
+          ) : null}
           <ActionMenu
             compact
             ariaLabel={`Actions for ${ticket.key}`}

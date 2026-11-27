@@ -210,6 +210,7 @@ export interface SessionEvent {
   readonly toolName?: string;
   readonly target?: string;
   readonly summary?: string;
+  readonly detail?: string;
   readonly tokens?: number;
 }
 
@@ -317,11 +318,18 @@ export interface WorktreeStatus {
   readonly path: string;
   readonly branch: string;
   readonly dirtyCount: number;
+  readonly dirtyFiles?: readonly string[];
   readonly isClean: boolean;
   readonly isMerged: boolean;
   readonly isDetached: boolean;
   readonly mergedPr?: PullRequest;
   readonly canSafelyRemove: boolean;
+}
+
+export interface FileConflict {
+  readonly file: string;
+  readonly branches: readonly string[];
+  readonly paths: readonly string[];
 }
 
 export interface RemoteBranchView {
@@ -341,6 +349,8 @@ export interface RepoStatus {
   readonly ahead: number;
   readonly behind: number;
   readonly dirtyCount: number;
+  readonly dirtyFiles?: readonly string[];
+  readonly fileConflicts?: readonly FileConflict[];
   readonly worktrees: readonly WorktreeStatus[];
   readonly mergedRemoteBranches: readonly RemoteBranchView[];
   readonly openPrs: number;

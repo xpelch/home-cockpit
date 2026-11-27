@@ -1,6 +1,7 @@
 import type {
   DecisionGroup,
   Handoff,
+  RepoStatus,
   Snapshot,
   SweepRemoteBranchTarget,
   SweepWorktreeTarget,
@@ -28,6 +29,43 @@ export function isTicketMerged(ticket: Ticket): boolean {
 
 export function isTicketOpenPr(ticket: Ticket): boolean {
   return ticket.matchedPr?.state.toUpperCase() === "OPEN";
+}
+
+export function isTicketReadyToMerge(
+  ticket: Ticket,
+  repos: readonly RepoStatus[],
+): boolean {
+  const matchedPr = ticket.matchedPr;
+  if (!matchedPr || matchedPr.state.toUpperCase() !== "OPEN" || matchedPr.draft) {
+    return false;
+  }
+  if (matchedPr.checks !== "pass" || ticket.hasBlockers || ticket.openBlockers.length > 0) {
+    return false;
+  }
+  const repo = repos.find((candidate) => candidate.name === ticket.repo);
+  if (!repo) {
+    return true;
+  }
+  if (ticket.worktree) {
+    const normWt = ticket.worktree.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const matchedWt = repo.worktrees.find(
+      (wt) => wt.path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === normWt,
+    );
+    if (matchedWt) {
+      return matchedWt.isClean;
+    }
+  }
+  const matchedBranch = ticket.branch ?? matchedPr.branch;
+  if (matchedBranch) {
+    const wtByBranch = repo.worktrees.find((wt) => wt.branch === matchedBranch);
+    if (wtByBranch) {
+      return wtByBranch.isClean;
+    }
+    if (repo.branch === matchedBranch) {
+      return repo.dirtyCount === 0;
+    }
+  }
+  return true;
 }
 
 export function partitionSnapshot(snapshot: Snapshot): TriagePartition {

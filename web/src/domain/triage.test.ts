@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Handoff, Snapshot, Ticket } from "./types";
-import { partitionSnapshot } from "./triage";
+import type { Handoff, RepoStatus, Snapshot, Ticket } from "./types";
+import { isTicketReadyToMerge, partitionSnapshot } from "./triage";
 
 function buildTicket(overrides: Partial<Ticket> = {}): Ticket {
   return {
@@ -151,5 +151,86 @@ describe("partitionSnapshot", () => {
     expect(result.needsYouCount).toBe(3);
     expect(result.sweepCount).toBe(3);
     expect(result.inFlightCount).toBe(2);
+  });
+
+  it("identifies tickets whose PR and worktree are clean and ready to merge", () => {
+    const repos: readonly RepoStatus[] = [
+      {
+        name: "demo",
+        rawPath: "../demo",
+        path: "/tmp/demo",
+        remote: "",
+        scope: "",
+        missing: false,
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        dirtyCount: 0,
+        openPrs: 1,
+        mergedRemoteBranches: [],
+        worktrees: [
+          {
+            path: "/tmp/demo-clean",
+            branch: "feat/ready",
+            dirtyCount: 0,
+            isClean: true,
+            isMerged: false,
+            isDetached: false,
+            canSafelyRemove: false,
+          },
+          {
+            path: "/tmp/demo-dirty",
+            branch: "feat/dirty",
+            dirtyCount: 2,
+            isClean: false,
+            isMerged: false,
+            isDetached: false,
+            canSafelyRemove: false,
+          },
+        ],
+      },
+    ];
+
+    const basePr = {
+      number: 50,
+      title: "Demo PR",
+      state: "OPEN",
+      draft: false,
+      branch: "feat/ready",
+      url: "https://example.com/50",
+      checks: "pass" as const,
+      provider: "github",
+    };
+
+    expect(
+      isTicketReadyToMerge(buildTicket({ branch: "feat/ready", matchedPr: basePr }), repos),
+    ).toBe(true);
+    expect(
+      isTicketReadyToMerge(
+        buildTicket({ branch: "feat/ready", matchedPr: { ...basePr, draft: true } }),
+        repos,
+      ),
+    ).toBe(false);
+    expect(
+      isTicketReadyToMerge(
+        buildTicket({ branch: "feat/ready", matchedPr: { ...basePr, checks: "fail" } }),
+        repos,
+      ),
+    ).toBe(false);
+    expect(
+      isTicketReadyToMerge(
+        buildTicket({ hasBlockers: true, branch: "feat/ready", matchedPr: basePr }),
+        repos,
+      ),
+    ).toBe(false);
+    expect(
+      isTicketReadyToMerge(
+        buildTicket({
+          branch: "feat/dirty",
+          matchedPr: { ...basePr, branch: "feat/dirty" },
+        }),
+        repos,
+      ),
+    ).toBe(false);
   });
 });

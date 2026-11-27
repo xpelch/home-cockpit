@@ -56,21 +56,23 @@ type RemoteBranchView struct {
 
 // RepoView enriches RepoStatus with WorktreeView entries, merged remote branches, and open PR counts.
 type RepoView struct {
-	Name                 string             `json:"name"`
-	RawPath              string             `json:"rawPath"`
-	Path                 string             `json:"path"`
-	Remote               string             `json:"remote"`
-	Scope                string             `json:"scope"`
-	Missing              bool               `json:"missing"`
-	Branch               string             `json:"branch"`
-	DefaultBranch        string             `json:"defaultBranch,omitempty"`
-	Ahead                int                `json:"ahead"`
-	Behind               int                `json:"behind"`
-	DirtyCount           int                `json:"dirtyCount"`
-	Worktrees            []WorktreeView     `json:"worktrees"`
-	MergedRemoteBranches []RemoteBranchView `json:"mergedRemoteBranches"`
-	OpenPRs              int                `json:"openPrs"`
-	Error                string             `json:"error,omitempty"`
+	Name                 string                 `json:"name"`
+	RawPath              string                 `json:"rawPath"`
+	Path                 string                 `json:"path"`
+	Remote               string                 `json:"remote"`
+	Scope                string                 `json:"scope"`
+	Missing              bool                   `json:"missing"`
+	Branch               string                 `json:"branch"`
+	DefaultBranch        string                 `json:"defaultBranch,omitempty"`
+	Ahead                int                    `json:"ahead"`
+	Behind               int                    `json:"behind"`
+	DirtyCount           int                    `json:"dirtyCount"`
+	DirtyFiles           []string               `json:"dirtyFiles,omitempty"`
+	FileConflicts        []gitinfo.FileConflict `json:"fileConflicts,omitempty"`
+	Worktrees            []WorktreeView         `json:"worktrees"`
+	MergedRemoteBranches []RemoteBranchView     `json:"mergedRemoteBranches"`
+	OpenPRs              int                    `json:"openPrs"`
+	Error                string                 `json:"error,omitempty"`
 }
 
 // SnapshotResponse is returned by GET /api/snapshot.
@@ -444,6 +446,8 @@ func (srv *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 			Ahead:                repoStatus.Ahead,
 			Behind:               repoStatus.Behind,
 			DirtyCount:           repoStatus.DirtyCount,
+			DirtyFiles:           repoStatus.DirtyFiles,
+			FileConflicts:        gitinfo.DetectFileConflicts(repoStatus),
 			Worktrees:            wtViews,
 			MergedRemoteBranches: mergedRemoteBranches,
 			OpenPRs:              openPRCount,
@@ -617,6 +621,30 @@ func (srv *Server) handleRadarTelemetry(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, telemetry)
 }
 
+// WarmTelemetryAsync pre-populates session cost metrics in the background on startup without blocking HTTP readiness.
+func (srv *Server) WarmTelemetryAsync(ctx context.Context) {
+	go func() {
+		warmCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+
+		homeRoot, config := srv.activeWorkspace()
+		srv.mu.RLock()
+		worktreePaths := append([]string(nil), srv.lastWorktreePaths...)
+		srv.mu.RUnlock()
+
+		repos, _ := workspace.ParseRepositories(homeRoot, config)
+		telemetry := srv.radar.ComputeTelemetry(warmCtx, homeRoot, repos, worktreePaths, 7)
+
+		cacheKey := telemetryCacheKey{homeRoot: homeRoot, days: 7}
+		srv.telemetryMu.Lock()
+		srv.telemetryCache[cacheKey] = telemetryCacheEntry{
+			snapshot:  telemetry,
+			fetchedAt: time.Now(),
+		}
+		srv.telemetryMu.Unlock()
+	}()
+}
+
 func (srv *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -685,7 +713,7 @@ func radarSnapshotSignature(snapshot radar.RadarSnapshot) string {
 		}
 		fmt.Fprintf(
 			&builder,
-			"%s|%s|%s|%s|%s|%d|%d|%s|%s",
+			"%s|%s|%s|%s|%s|%d|%d|%d|%s|%s",
 			session.SessionID,
 			session.Surface,
 			session.State,
@@ -693,6 +721,7 @@ func radarSnapshotSignature(snapshot radar.RadarSnapshot) string {
 			session.ActiveTool,
 			session.ContextTokens,
 			session.CompactionLimit,
+			int(math.Round(session.EstimatedCostUSD*100)),
 			session.CompactError,
 			session.LastActivityAt.UTC().Format(time.RFC3339Nano),
 		)

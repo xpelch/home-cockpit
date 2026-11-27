@@ -11,6 +11,7 @@ import type {
   DecisionChoice,
   DecisionGroup,
   DecisionItem,
+  FileConflict,
   FileDiffPreview,
   FilePreview,
   FolderPickResult,
@@ -291,11 +292,23 @@ function parseWorktree(value: unknown): WorktreeStatus {
     path: readString(value, "path"),
     branch: readString(value, "branch"),
     dirtyCount: readNumber(value, "dirtyCount"),
+    dirtyFiles: readStringArray(value, "dirtyFiles"),
     isClean: readBoolean(value, "isClean"),
     isMerged: readBoolean(value, "isMerged"),
     isDetached: readOptionalBoolean(value, "isDetached", false),
     mergedPr: mergedRaw !== undefined && mergedRaw !== null ? parsePullRequest(mergedRaw) : undefined,
     canSafelyRemove: readOptionalBoolean(value, "canSafelyRemove", false),
+  };
+}
+
+function parseFileConflict(value: unknown): FileConflict {
+  if (!isRecord(value)) {
+    throw new Error("Expected file conflict object");
+  }
+  return {
+    file: readString(value, "file"),
+    branches: readStringArray(value, "branches"),
+    paths: readStringArray(value, "paths"),
   };
 }
 
@@ -320,6 +333,10 @@ function parseRepo(value: unknown): RepoStatus {
   const mergedRemoteBranches = Array.isArray(mergedBranchesRaw)
     ? mergedBranchesRaw.map(parseRemoteBranchView)
     : [];
+  const conflictsRaw = value["fileConflicts"];
+  const fileConflicts = Array.isArray(conflictsRaw)
+    ? conflictsRaw.map(parseFileConflict)
+    : [];
   return {
     name: readString(value, "name"),
     rawPath: readString(value, "rawPath"),
@@ -332,6 +349,8 @@ function parseRepo(value: unknown): RepoStatus {
     ahead: readNumber(value, "ahead"),
     behind: readNumber(value, "behind"),
     dirtyCount: readNumber(value, "dirtyCount"),
+    dirtyFiles: readStringArray(value, "dirtyFiles"),
+    fileConflicts,
     worktrees,
     mergedRemoteBranches,
     openPrs: readNumber(value, "openPrs"),
@@ -745,6 +764,7 @@ function parseSessionEvent(value: unknown): SessionEvent {
     toolName: readOptionalString(value, "toolName"),
     target: readOptionalString(value, "target"),
     summary: readOptionalString(value, "summary"),
+    detail: readOptionalString(value, "detail"),
     tokens: readOptionalNumber(value, "tokens"),
   };
 }

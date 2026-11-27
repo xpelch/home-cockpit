@@ -4,6 +4,7 @@ import { ticketStageTooltip } from "../domain/badgeTooltips";
 import { stageStampTone } from "../domain/filters";
 import { gitStatusBadge, splitFilePath } from "../domain/gitStatusBadge";
 import { findSessionsForTicket, resolveTicketWorktreePath } from "../domain/sessionLink";
+import { isTicketReadyToMerge } from "../domain/triage";
 import {
   fileBasename,
   isMarkdownPath,
@@ -275,6 +276,9 @@ export function TicketWorkspace({
             <Tooltip content={ticketStageTooltip(ticket.stage)}>
               <span className={`stamp stamp-${stageTone}`}>{ticket.stageLabel}</span>
             </Tooltip>
+            {isTicketReadyToMerge(ticket, repos) ? (
+              <span className="stamp stamp-ok">Ready to merge</span>
+            ) : null}
             {ticket.branch ? <span className="code-chip">{ticket.branch}</span> : null}
           </div>
           <h2 className="ledger-row-title" style={{ fontSize: "1.32rem", marginTop: "6px" }}>

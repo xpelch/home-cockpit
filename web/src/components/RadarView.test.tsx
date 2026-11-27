@@ -209,6 +209,7 @@ describe("RadarView context bar controls", () => {
           at: new Date().toISOString(),
           toolName: "Read",
           target: "server.go",
+          detail: "internal/server/server.go (full path payload)",
           tokens: 12000,
         },
         {
@@ -236,6 +237,8 @@ describe("RadarView context bar controls", () => {
     const timelineFilter = await screen.findByRole("combobox", { name: "Timeline filter" });
     await user.selectOptions(timelineFilter, "tool");
     expect(await screen.findByText("server.go")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /Read/i }));
+    expect(screen.getByText("internal/server/server.go (full path payload)")).toBeVisible();
     await user.selectOptions(timelineFilter, "error");
     expect(await screen.findByText(/No matching turns or tool calls recorded yet/i)).toBeVisible();
   });

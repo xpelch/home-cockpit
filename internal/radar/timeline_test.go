@@ -56,9 +56,10 @@ func TestReadSessionTimeline_CodexAndAntigravity(t *testing.T) {
 		t.Fatalf("mkdir codex: %v", err)
 	}
 	codexID := "codex-abc"
+	longCmd := "go test -count=1 ./internal/radar ./internal/server ./internal/gitinfo ./internal/prstatus && npm --prefix web run test"
 	codexLines := strings.Join([]string{
 		`{"type":"event_msg","timestamp":"2026-11-27T10:01:00Z","payload":{"type":"user_message","message":"Inspect git diff"}}`,
-		`{"type":"response_item","timestamp":"2026-11-27T10:01:05Z","payload":{"type":"function_call","name":"shell_command","arguments":"{\"cmd\":\"git status\"}"}}`,
+		`{"type":"response_item","timestamp":"2026-11-27T10:01:05Z","payload":{"type":"function_call","name":"shell_command","arguments":"{\"cmd\":\"` + longCmd + `\"}"}}`,
 		`{"type":"event_msg","timestamp":"2026-11-27T10:01:10Z","payload":{"type":"agent_message","message":"Working tree is clean."}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(codexDir, "rollout-2026-11-27T10-01-00-"+codexID+".jsonl"), []byte(codexLines), 0o644); err != nil {
@@ -73,8 +74,11 @@ func TestReadSessionTimeline_CodexAndAntigravity(t *testing.T) {
 	if codexTimeline.Surface != "cli" || len(codexTimeline.Events) != 3 {
 		t.Fatalf("unexpected codex timeline: %+v", codexTimeline)
 	}
-	if codexTimeline.Events[1].ToolName != "shell_command" || codexTimeline.Events[1].Target != "git status" {
+	if codexTimeline.Events[1].ToolName != "shell_command" || codexTimeline.Events[1].Detail != longCmd {
 		t.Fatalf("unexpected codex tool event: %+v", codexTimeline.Events[1])
+	}
+	if codexTimeline.Events[0].Detail != "" {
+		t.Fatalf("expected short summary detail to be empty, got %q", codexTimeline.Events[0].Detail)
 	}
 
 	agyAppID := "app-123"

@@ -2972,3 +2972,51 @@ a {
   max-height: 66vh;
   overflow-y: auto;
 }
+
+.workbench-shell-focus {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.context-focus-btn {
+  padding: 2px 8px;
+  font-size: 0.74rem;
+}
+
+.context-pill-danger {
+  color: var(--hold);
+  border: 1px solid color-mix(in srgb, var(--hold) 42%, transparent);
+  background-color: color-mix(in srgb, var(--hold) 13%, transparent);
+}
+
+.timeline-item-expandable {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-ui);
+}
+
+.timeline-item-expandable:hover {
+  border-color: var(--accent);
+  background-color: var(--row-hover);
+}
+
+.timeline-expand-cue {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.timeline-detail {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background-color: var(--code-bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}

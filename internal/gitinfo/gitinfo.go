@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,12 +43,20 @@ func (runner ExecRunner) Run(ctx context.Context, dir string, name string, args 
 
 // WorktreeStatus describes an attached git worktree for a mapped repository.
 type WorktreeStatus struct {
-	Path       string `json:"path"`
-	Branch     string `json:"branch"`
-	DirtyCount int    `json:"dirtyCount"`
-	IsClean    bool   `json:"isClean"`
-	IsMerged   bool   `json:"isMerged"`
-	IsDetached bool   `json:"isDetached"`
+	Path       string   `json:"path"`
+	Branch     string   `json:"branch"`
+	DirtyCount int      `json:"dirtyCount"`
+	DirtyFiles []string `json:"dirtyFiles,omitempty"`
+	IsClean    bool     `json:"isClean"`
+	IsMerged   bool     `json:"isMerged"`
+	IsDetached bool     `json:"isDetached"`
+}
+
+// FileConflict reports a repository-relative file modified across two or more checkouts.
+type FileConflict struct {
+	File     string   `json:"file"`
+	Branches []string `json:"branches"`
+	Paths    []string `json:"paths"`
 }
 
 // RepoStatus describes live git state for one mapped repository.
@@ -63,6 +72,7 @@ type RepoStatus struct {
 	Ahead                int              `json:"ahead"`
 	Behind               int              `json:"behind"`
 	DirtyCount           int              `json:"dirtyCount"`
+	DirtyFiles           []string         `json:"dirtyFiles,omitempty"`
 	Worktrees            []WorktreeStatus `json:"worktrees"`
 	RemoteBranches       []string         `json:"remoteBranches,omitempty"`
 	MergedRemoteBranches []string         `json:"mergedRemoteBranches,omitempty"`
@@ -181,6 +191,7 @@ func (inspector *Inspector) inspectOne(ctx context.Context, mapping workspace.Re
 	status.Ahead = ahead
 	status.Behind = behind
 	status.DirtyCount = dirtyCount
+	status.DirtyFiles = ParsePorcelainDirtyFiles(string(rawStatus))
 
 	rawWorktrees, wtErr := inspector.runner.Run(cmdCtx, mapping.ResolvedPath, "git", "worktree", "list", "--porcelain")
 	if wtErr != nil {
@@ -195,6 +206,7 @@ func (inspector *Inspector) inspectOne(ctx context.Context, mapping workspace.Re
 		if wtStatusRaw, err := inspector.runner.Run(cmdCtx, wtPath, "git", "status", "--porcelain=v1"); err == nil {
 			_, _, _, wtDirty := ParsePorcelainStatus(string(wtStatusRaw))
 			parsedWorktrees[index].DirtyCount = wtDirty
+			parsedWorktrees[index].DirtyFiles = ParsePorcelainDirtyFiles(string(wtStatusRaw))
 			parsedWorktrees[index].IsClean = wtDirty == 0
 		}
 		if !parsedWorktrees[index].IsDetached && mergedBranches[parsedWorktrees[index].Branch] {
@@ -405,4 +417,82 @@ func ParseWorktreeList(output string, mainRepoPath string) []WorktreeStatus {
 func normalizePathKey(path string) string {
 	cleaned := filepath.Clean(filepath.FromSlash(path))
 	return strings.ToLower(cleaned)
+}
+
+// ParsePorcelainDirtyFiles extracts normalized repository-relative file paths from `git status --porcelain=v1` output.
+func ParsePorcelainDirtyFiles(output string) []string {
+	const maxTrackedDirtyFiles = 200
+	seen := make(map[string]bool)
+	files := make([]string, 0)
+	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	for _, line := range lines {
+		if len(line) < 4 || strings.HasPrefix(line, "## ") {
+			continue
+		}
+		pathPart := strings.TrimSpace(line[3:])
+		if arrowIdx := strings.Index(pathPart, " -> "); arrowIdx >= 0 {
+			pathPart = strings.TrimSpace(pathPart[arrowIdx+4:])
+		}
+		pathPart = strings.Trim(pathPart, `"`)
+		normalized := filepath.ToSlash(pathPart)
+		if normalized == "" || seen[normalized] {
+			continue
+		}
+		seen[normalized] = true
+		files = append(files, normalized)
+		if len(files) >= maxTrackedDirtyFiles {
+			break
+		}
+	}
+	return files
+}
+
+// DetectFileConflicts finds repository-relative files with uncommitted edits in two or more checkouts.
+func DetectFileConflicts(status RepoStatus) []FileConflict {
+	type checkoutTouch struct {
+		branch string
+		path   string
+	}
+	byFile := make(map[string][]checkoutTouch)
+	recordFiles := func(branch string, targetPath string, dirtyFiles []string) {
+		seenLocal := make(map[string]bool, len(dirtyFiles))
+		label := strings.TrimSpace(branch)
+		if label == "" {
+			label = filepath.Base(targetPath)
+		}
+		for _, file := range dirtyFiles {
+			if seenLocal[file] {
+				continue
+			}
+			seenLocal[file] = true
+			byFile[file] = append(byFile[file], checkoutTouch{branch: label, path: targetPath})
+		}
+	}
+
+	recordFiles(status.Branch, status.Path, status.DirtyFiles)
+	for _, worktree := range status.Worktrees {
+		recordFiles(worktree.Branch, worktree.Path, worktree.DirtyFiles)
+	}
+
+	conflicts := make([]FileConflict, 0)
+	for file, touches := range byFile {
+		if len(touches) < 2 {
+			continue
+		}
+		branches := make([]string, 0, len(touches))
+		paths := make([]string, 0, len(touches))
+		for _, touch := range touches {
+			branches = append(branches, touch.branch)
+			paths = append(paths, touch.path)
+		}
+		conflicts = append(conflicts, FileConflict{
+			File:     file,
+			Branches: branches,
+			Paths:    paths,
+		})
+	}
+	sort.Slice(conflicts, func(left int, right int) bool {
+		return conflicts[left].File < conflicts[right].File
+	})
+	return conflicts
 }

@@ -5,11 +5,15 @@ interface ContextBarProps {
   readonly workspaceName: string;
   readonly sectionLabel: string;
   readonly detailLabel?: string | null;
+  readonly focusMode?: boolean;
+  readonly fileConflictsCount?: number;
   readonly waitingAgentsCount: number;
   readonly runningAgentsCount: number;
   readonly expiringCacheCount: number;
   readonly onGoHome: () => void;
   readonly onClearDetail?: () => void;
+  readonly onToggleFocusMode?: () => void;
+  readonly onJumpToConflicts?: () => void;
   readonly onJumpToWaitingAgents: () => void;
   readonly onJumpToActiveAgents: () => void;
   readonly onJumpToExpiringAgents: () => void;
@@ -20,11 +24,15 @@ export function ContextBar({
   workspaceName,
   sectionLabel,
   detailLabel,
+  focusMode = false,
+  fileConflictsCount = 0,
   waitingAgentsCount,
   runningAgentsCount,
   expiringCacheCount,
   onGoHome,
   onClearDetail,
+  onToggleFocusMode,
+  onJumpToConflicts,
   onJumpToWaitingAgents,
   onJumpToActiveAgents,
   onJumpToExpiringAgents,
@@ -33,6 +41,16 @@ export function ContextBar({
   return (
     <header className="context-bar">
       <nav className="context-breadcrumbs" aria-label="Breadcrumb">
+        {focusMode && onToggleFocusMode ? (
+          <button
+            type="button"
+            className="btn context-focus-btn"
+            onClick={onToggleFocusMode}
+            title="Show sidebar navigation (f)"
+          >
+            Show sidebar
+          </button>
+        ) : null}
         <button
           type="button"
           className="context-crumb-btn"
@@ -65,6 +83,17 @@ export function ContextBar({
       </nav>
 
       <div className="context-bar-right">
+        {fileConflictsCount > 0 && onJumpToConflicts ? (
+          <button
+            type="button"
+            className="context-pill context-pill-danger"
+            onClick={onJumpToConflicts}
+            title="Same file modified across multiple worktrees"
+          >
+            {fileConflictsCount} conflict{fileConflictsCount === 1 ? "" : "s"}
+          </button>
+        ) : null}
+
         {waitingAgentsCount > 0 ? (
           <button
             type="button"
