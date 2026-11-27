@@ -1,0 +1,639 @@
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import type { CockpitClient } from "../api/client";
+import { gitStatusBadge, splitFilePath } from "../domain/gitStatusBadge";
+import { useResizableWidth } from "../domain/useResizableWidth";
+import type {
+  AsyncState,
+  FileDiffPreview,
+  OpenTerminalInput,
+  RepoStatus,
+  WorkingTreeInspection,
+  WorktreeStatus,
+} from "../domain/types";
+import { DiffViewer } from "./DiffViewer";
+import { InlineMarkdown } from "./MarkdownPreview";
+import { ResizeHandle } from "./ResizeHandle";
+import { Tooltip } from "./Tooltip";
+
+interface ReposViewProps {
+  readonly repos: readonly RepoStatus[];
+  readonly client: CockpitClient;
+  readonly fetchingRepo: string | null;
+  readonly masterWidth?: number;
+  readonly masterResizeHandle?: ReactNode;
+  readonly onOpenEditor: (targetPath: string) => void;
+  readonly onOpenTerminal: (input: OpenTerminalInput) => void;
+  readonly onGitFetch: (repoName: string) => void;
+  readonly onRemoveWorktree: (repoName: string, worktreePath: string) => void;
+}
+
+interface RepoTargetSelection {
+  readonly kind: "repo" | "worktree";
+  readonly repo: RepoStatus;
+  readonly worktree?: WorktreeStatus;
+  readonly path: string;
+  readonly label: string;
+}
+
+function repoNeedsAttention(repo: RepoStatus): boolean {
+  if (repo.missing || repo.dirtyCount > 0 || repo.openPrs > 0 || Boolean(repo.error)) {
+    return true;
+  }
+  return repo.worktrees.some(
+    (worktree) => !worktree.isDetached || !worktree.isClean || worktree.canSafelyRemove,
+  );
+}
+
+function compareRepos(left: RepoStatus, right: RepoStatus): number {
+  const rank = (repo: RepoStatus): number => {
+    if (repo.dirtyCount > 0) return 0;
+    if (repoNeedsAttention(repo)) return 1;
+    if (!repo.missing) return 2;
+    return 3;
+  };
+  const rankDiff = rank(left) - rank(right);
+  if (rankDiff !== 0) {
+    return rankDiff;
+  }
+  return left.name.localeCompare(right.name);
+}
+
+function worktreeSafetyLabel(worktree: WorktreeStatus): string {
+  if (worktree.isDetached) {
+    return "Protected pool slot";
+  }
+  if (!worktree.isClean) {
+    return `${worktree.dirtyCount} dirty`;
+  }
+  if (worktree.mergedPr) {
+    return `Clean · PR #${worktree.mergedPr.number} merged`;
+  }
+  if (worktree.isMerged) {
+    return "Clean · merged";
+  }
+  return "Unmerged";
+}
+
+export function ReposView({
+  repos,
+  client,
+  fetchingRepo,
+  masterWidth,
+  masterResizeHandle,
+  onOpenEditor,
+  onOpenTerminal,
+  onGitFetch,
+  onRemoveWorktree,
+}: ReposViewProps): ReactNode {
+  const [filterMode, setFilterMode] = useState<"all" | "attention">("all");
+  const [expandedPoolRepos, setExpandedPoolRepos] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [pendingRemovePath, setPendingRemovePath] = useState<string | null>(null);
+  const [showFilesSidebar, setShowFilesSidebar] = useState<boolean>(true);
+  const diffSidebarResize = useResizableWidth("home-cockpit-diff-sidebar-width", 200, 150, 420);
+
+  const [inspectState, setInspectState] = useState<AsyncState<WorkingTreeInspection>>({
+    status: "loading",
+  });
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [fileDiffState, setFileDiffState] = useState<AsyncState<FileDiffPreview> | null>(
+    null,
+  );
+
+  const sortedRepos = useMemo(() => [...repos].sort(compareRepos), [repos]);
+  const attentionRepos = sortedRepos.filter(repoNeedsAttention);
+  const visibleRepos = filterMode === "attention" ? attentionRepos : sortedRepos;
+
+  const allTargets = useMemo(() => {
+    const targets: RepoTargetSelection[] = [];
+    for (const repo of visibleRepos) {
+      targets.push({
+        kind: "repo",
+        repo,
+        path: repo.path,
+        label: `${repo.name} · ${repo.branch || repo.defaultBranch || "repo"}`,
+      });
+      for (const worktree of repo.worktrees) {
+        targets.push({
+          kind: "worktree",
+          repo,
+          worktree,
+          path: worktree.path,
+          label: `${repo.name} · ${worktree.branch}`,
+        });
+      }
+    }
+    return targets;
+  }, [visibleRepos]);
+
+  const activeTarget = useMemo(() => {
+    if (selectedPath) {
+      const explicit = allTargets.find((target) => target.path === selectedPath);
+      if (explicit) {
+        return explicit;
+      }
+    }
+    return (
+      allTargets.find((target) => !target.repo.missing && target.repo.dirtyCount > 0) ??
+      allTargets.find((target) => !target.repo.missing) ??
+      allTargets[0] ??
+      null
+    );
+  }, [allTargets, selectedPath]);
+
+  const activeInspectPath =
+    activeTarget && !activeTarget.repo.missing ? activeTarget.path : null;
+  const activeBaseBranch = activeTarget?.repo.defaultBranch;
+
+  const loadInspection = useCallback((): void => {
+    if (!activeInspectPath) {
+      return;
+    }
+    setInspectState({ status: "loading" });
+    setSelectedFile(null);
+    setFileDiffState(null);
+    client
+      .fetchGitInspect(activeInspectPath, activeBaseBranch)
+      .then((inspection) => {
+        setInspectState({ status: "success", data: inspection });
+      })
+      .catch((error: unknown) => {
+        const message =
+          error instanceof Error ? error.message : "Failed to inspect working tree";
+        setInspectState({ status: "error", message });
+      });
+  }, [activeBaseBranch, activeInspectPath, client]);
+
+  useEffect(() => {
+    loadInspection();
+  }, [loadInspection]);
+
+  const handleSelectFile = (filePath: string | null): void => {
+    setSelectedFile(filePath);
+    if (!activeInspectPath || !filePath) {
+      setFileDiffState(null);
+      return;
+    }
+    setFileDiffState({ status: "loading" });
+    client
+      .fetchFileDiff(activeInspectPath, filePath)
+      .then((preview) => {
+        setFileDiffState({ status: "success", data: preview });
+      })
+      .catch((error: unknown) => {
+        const message =
+          error instanceof Error ? error.message : "Failed to load file diff";
+        setFileDiffState({ status: "error", message });
+      });
+  };
+
+  const togglePool = (repoName: string): void => {
+    setExpandedPoolRepos((previous) => {
+      const next = new Set(previous);
+      if (next.has(repoName)) {
+        next.delete(repoName);
+      } else {
+        next.add(repoName);
+      }
+      return next;
+    });
+  };
+
+  const activeDiffText =
+    selectedFile && fileDiffState?.status === "success"
+      ? fileDiffState.data.diff
+      : inspectState.status === "success"
+        ? inspectState.data.diff
+        : "";
+
+  const activeDiffTruncated =
+    selectedFile && fileDiffState?.status === "success"
+      ? fileDiffState.data.truncated
+      : inspectState.status === "success"
+        ? inspectState.data.diffTruncated
+        : false;
+
+  const splitStyle: CSSProperties | undefined = masterWidth
+    ? { "--master-width": `${masterWidth}px` }
+    : undefined;
+
+  return (
+    <section aria-labelledby="repos-heading" className="split-workspace" style={splitStyle}>
+      <div className="master-pane">
+        <div className="master-pane-header">
+          <div className="master-pane-title-row">
+            <h2 id="repos-heading" className="master-pane-title">
+              Repositories &amp; Worktrees
+            </h2>
+            <span className="ledger-row-note" style={{ margin: 0 }}>
+              {visibleRepos.length} / {repos.length}
+            </span>
+          </div>
+
+          {repos.length > 0 ? (
+            <div className="filter-bar">
+              <button
+                type="button"
+                aria-pressed={filterMode === "all"}
+                className={filterMode === "all" ? "btn btn-primary" : "btn"}
+                onClick={() => setFilterMode("all")}
+              >
+                All repos ({repos.length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={filterMode === "attention"}
+                className={filterMode === "attention" ? "btn btn-primary" : "btn"}
+                onClick={() => setFilterMode("attention")}
+              >
+                Needs attention ({attentionRepos.length})
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="master-pane-list" role="listbox" aria-label="Repositories and worktrees">
+          {repos.length === 0 ? (
+            <p className="ledger-row-note" style={{ padding: "12px" }}>
+              No repositories declared in AGENTS.md.
+            </p>
+          ) : visibleRepos.length === 0 ? (
+            <p className="ledger-row-note" style={{ padding: "12px" }}>
+              All repositories are clean.
+            </p>
+          ) : (
+            visibleRepos.map((repo) => {
+              const dotTone = repo.missing
+                ? "hold"
+                : repo.dirtyCount > 0
+                  ? "new"
+                  : "ok";
+              const statusLabel = repo.missing
+                ? "Not cloned"
+                : repo.dirtyCount > 0
+                  ? `${repo.dirtyCount} dirty`
+                  : "Clean";
+              const isRepoSelected =
+                activeTarget?.kind === "repo" && activeTarget.repo.name === repo.name;
+              const attachedWorktrees = repo.worktrees.filter(
+                (worktree) => !worktree.isDetached,
+              );
+              const detachedWorktrees = repo.worktrees.filter(
+                (worktree) => worktree.isDetached,
+              );
+              const poolExpanded = expandedPoolRepos.has(repo.name);
+              const shownWorktrees = poolExpanded
+                ? [...attachedWorktrees, ...detachedWorktrees]
+                : attachedWorktrees;
+
+              return (
+                <div key={repo.name} style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isRepoSelected}
+                    className={
+                      isRepoSelected ? "master-item master-item-active" : "master-item"
+                    }
+                    onClick={() => {
+                      setPendingRemovePath(null);
+                      setSelectedPath(repo.path);
+                    }}
+                  >
+                    <div className="master-item-top">
+                      <span className="master-item-left-meta">
+                        <span className={`status-dot status-dot-${dotTone}`} />
+                        <strong style={{ color: "var(--ink)" }}>{repo.name}</strong>
+                      </span>
+                      <span className={`stamp stamp-${dotTone}`}>{statusLabel}</span>
+                    </div>
+                    <div className="master-item-top" style={{ marginTop: "2px" }}>
+                      <span>{repo.branch || repo.rawPath}</span>
+                      <span>
+                        {repo.ahead > 0 || repo.behind > 0
+                          ? `+${repo.ahead}/-${repo.behind} `
+                          : ""}
+                        {repo.openPrs > 0 ? `· ${repo.openPrs} PR` : ""}
+                      </span>
+                    </div>
+                    {repo.scope ? (
+                      <p className="master-item-snippet">
+                        <InlineMarkdown text={repo.scope} />
+                      </p>
+                    ) : null}
+                  </button>
+
+                  {shownWorktrees.map((worktree) => {
+                    const isWtSelected =
+                      activeTarget?.kind === "worktree" &&
+                      activeTarget.path === worktree.path;
+                    const wtTone = worktree.isClean ? "ok" : "new";
+                    return (
+                      <button
+                        key={worktree.path}
+                        type="button"
+                        role="option"
+                        aria-selected={isWtSelected}
+                        className={
+                          isWtSelected
+                            ? "master-item master-item-nested master-item-active"
+                            : "master-item master-item-nested"
+                        }
+                        onClick={() => {
+                          setPendingRemovePath(null);
+                          setSelectedPath(worktree.path);
+                        }}
+                      >
+                        <div className="master-item-top">
+                          <span className="master-item-left-meta">
+                            <span className={`status-dot status-dot-${wtTone}`} />
+                            <span className="code-chip">{worktree.branch}</span>
+                          </span>
+                          <span>{worktreeSafetyLabel(worktree)}</span>
+                        </div>
+                        <p className="master-item-snippet">{worktree.path}</p>
+                      </button>
+                    );
+                  })}
+
+                  {detachedWorktrees.length > 0 ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{
+                        marginLeft: "16px",
+                        alignSelf: "flex-start",
+                        padding: "3px 8px",
+                        fontSize: "0.74rem",
+                      }}
+                      aria-expanded={poolExpanded}
+                      onClick={() => togglePool(repo.name)}
+                    >
+                      {detachedWorktrees.length} pool slot(s) {poolExpanded ? "▾" : "▸"}
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {masterResizeHandle}
+
+      <div className="detail-pane">
+        {!activeTarget ? (
+          <div className="detail-empty-state">
+            <strong>No repository selected</strong>
+            <span>Select a repository or worktree on the left to inspect its diff and commits.</span>
+          </div>
+        ) : activeTarget.repo.missing ? (
+          <div className="detail-header-card">
+            <div className="ledger-row-meta">
+              <span className="stamp stamp-hold">Not cloned locally</span>
+              <span className="code-chip">{activeTarget.repo.rawPath}</span>
+            </div>
+            <h3 className="detail-title">{activeTarget.repo.name}</h3>
+            {activeTarget.repo.scope ? (
+              <p className="ledger-row-note">{activeTarget.repo.scope}</p>
+            ) : null}
+            <p className="ledger-row-note">
+              Expected local path: <span className="code-chip">{activeTarget.repo.path}</span>
+            </p>
+          </div>
+        ) : (
+          <div>
+            <div className="detail-header-card">
+              <div className="detail-header-top">
+                <div style={{ minWidth: 0, flex: "1 1 320px" }}>
+                  <div className="ledger-row-meta">
+                    <span className="code-chip">{activeTarget.repo.name}</span>
+                    {activeTarget.worktree ? (
+                      <span className="code-chip">{activeTarget.worktree.branch}</span>
+                    ) : activeTarget.repo.branch ? (
+                      <span className="code-chip">{activeTarget.repo.branch}</span>
+                    ) : null}
+                    <Tooltip content="Working directory on disk">
+                      <span className="code-chip">{activeTarget.path}</span>
+                    </Tooltip>
+                  </div>
+                  <h3 className="detail-title">{activeTarget.label}</h3>
+                  {activeTarget.repo.scope ? (
+                    <p className="ledger-row-note">
+                      <InlineMarkdown text={activeTarget.repo.scope} />
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="ledger-row-actions">
+                  <button type="button" className="btn" onClick={loadInspection}>
+                    Refresh diff
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={fetchingRepo === activeTarget.repo.name}
+                    onClick={() => onGitFetch(activeTarget.repo.name)}
+                  >
+                    {fetchingRepo === activeTarget.repo.name ? "Fetching..." : "Fetch"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onOpenTerminal({ path: activeTarget.path })}
+                  >
+                    Terminal
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => onOpenEditor(activeTarget.path)}
+                  >
+                    VS Code
+                  </button>
+                  {activeTarget.worktree?.canSafelyRemove ? (
+                    pendingRemovePath === activeTarget.path ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-danger-solid"
+                          onClick={() => {
+                            const targetRepoName = activeTarget.repo.name;
+                            const targetPath = activeTarget.path;
+                            setPendingRemovePath(null);
+                            setSelectedPath(activeTarget.repo.path);
+                            onRemoveWorktree(targetRepoName, targetPath);
+                          }}
+                        >
+                          Confirm remove
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => setPendingRemovePath(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => setPendingRemovePath(activeTarget.path)}
+                      >
+                        Remove worktree
+                      </button>
+                    )
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            {inspectState.status === "loading" ? (
+              <p className="ledger-row-note">Inspecting git status and diff...</p>
+            ) : inspectState.status === "error" ? (
+              <div className="notice-banner notice-banner-error">
+                {inspectState.message}
+              </div>
+            ) : (
+              <div>
+                <div className="filter-bar" style={{ justifyContent: "space-between", marginBottom: "10px" }}>
+                  <div className="ledger-row-meta" style={{ marginBottom: 0 }}>
+                    <span className="stamp stamp-other">
+                      {inspectState.data.files.length} changed file(s)
+                    </span>
+                    <span className="ledger-row-note" style={{ margin: 0 }}>
+                      Branch: <span className="code-chip">{inspectState.data.branch}</span>
+                      {inspectState.data.baseBranch
+                        ? ` vs ${inspectState.data.baseBranch} (+${inspectState.data.ahead} / -${inspectState.data.behind})`
+                        : ""}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setShowFilesSidebar((current) => !current)}
+                  >
+                    {showFilesSidebar ? "Hide files" : `Show files (${inspectState.data.files.length})`}
+                  </button>
+                </div>
+
+                <div
+                  className={showFilesSidebar ? "diff-split-grid" : "diff-split-grid diff-split-grid-hidden"}
+                  style={{ "--diff-sidebar-width": `${diffSidebarResize.width}px` }}
+                >
+                  {showFilesSidebar ? (
+                    <>
+                      <div className="diff-sidebar">
+                        <div className="section-heading" style={{ marginTop: 0 }}>
+                          <span>Changed files</span>
+                          <span>{inspectState.data.files.length}</span>
+                        </div>
+
+                        {inspectState.data.files.length === 0 ? (
+                          <p className="ledger-row-note">Clean working tree.</p>
+                        ) : (
+                          <div className="changed-file-list">
+                            <button
+                              type="button"
+                              className={
+                                selectedFile === null
+                                  ? "changed-file-btn changed-file-btn-active"
+                                  : "changed-file-btn"
+                              }
+                              onClick={() => handleSelectFile(null)}
+                            >
+                              All uncommitted diff
+                            </button>
+                            {inspectState.data.files.map((changedFile) => {
+                              const badge = gitStatusBadge(changedFile.kind);
+                              const split = splitFilePath(changedFile.path);
+                              return (
+                                <Tooltip key={changedFile.path} content={`${badge.label}: ${changedFile.path}`}>
+                                  <button
+                                    type="button"
+                                    className={
+                                      selectedFile === changedFile.path
+                                        ? "changed-file-btn changed-file-btn-active"
+                                        : "changed-file-btn"
+                                    }
+                                    onClick={() => handleSelectFile(changedFile.path)}
+                                  >
+                                    <span className={`git-letter-badge git-letter-${badge.tone}`}>
+                                      {badge.letter}
+                                    </span>
+                                    <span className="changed-file-info">
+                                      <span className="changed-file-path">{split.basename}</span>
+                                      {split.directory ? (
+                                        <span className="changed-file-dir">{split.directory}</span>
+                                      ) : null}
+                                    </span>
+                                  </button>
+                                </Tooltip>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {inspectState.data.commits.length > 0 ? (
+                          <div style={{ marginTop: "16px" }}>
+                            <div className="section-heading" style={{ marginTop: 0 }}>
+                              <span>Recent commits</span>
+                              <span>{inspectState.data.commits.length}</span>
+                            </div>
+                            <div className="commit-list">
+                              {inspectState.data.commits.map((commit) => (
+                                <div key={commit.hash} className="commit-row">
+                                  <div className="ledger-row-meta" style={{ marginBottom: 0 }}>
+                                    <span className="code-chip">{commit.shortHash}</span>
+                                    <span className="ledger-row-note" style={{ margin: 0 }}>
+                                      {commit.relativeTime}
+                                    </span>
+                                  </div>
+                                  <div className="commit-subject">{commit.subject}</div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <ResizeHandle
+                        label="Resize changed files pane"
+                        width={diffSidebarResize.width}
+                        minWidth={150}
+                        maxWidth={420}
+                        isDragging={diffSidebarResize.isDragging}
+                        onPointerDown={diffSidebarResize.startResize}
+                        onStep={diffSidebarResize.adjustBy}
+                        onReset={diffSidebarResize.resetWidth}
+                      />
+                    </>
+                  ) : null}
+
+                  <div className="diff-main">
+                    {fileDiffState?.status === "loading" ? (
+                      <p className="ledger-row-note">Loading diff...</p>
+                    ) : fileDiffState?.status === "error" ? (
+                      <p className="ledger-row-note" style={{ color: "var(--hold)" }}>
+                        {fileDiffState.message}
+                      </p>
+                    ) : (
+                      <DiffViewer
+                        diff={activeDiffText}
+                        truncated={activeDiffTruncated}
+                        emptyMessage="No diff lines to display for this working tree."
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

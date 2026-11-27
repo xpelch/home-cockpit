@@ -1,0 +1,1095 @@
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { CockpitClient } from "../api/client";
+import { findTicketForSession } from "../domain/sessionLink";
+import type {
+  AgentSession,
+  AsyncState,
+  OpenTerminalInput,
+  RadarSnapshot,
+  RepoStatus,
+  SessionTimeline,
+  Ticket,
+} from "../domain/types";
+import { InlineMarkdown } from "./MarkdownPreview";
+import { Tooltip } from "./Tooltip";
+
+interface RadarViewProps {
+  readonly radar: RadarSnapshot | null;
+  readonly client?: CockpitClient;
+  readonly tickets?: readonly Ticket[];
+  readonly repos?: readonly RepoStatus[];
+  readonly masterWidth?: number;
+  readonly masterResizeHandle?: ReactNode;
+  readonly compactingSessionId?: string | null;
+  readonly isLiveConnected?: boolean;
+  readonly onCopyResume: (command: string) => void;
+  readonly onCopyText?: (text: string, message: string) => void;
+  readonly onOpenEditor: (targetPath: string) => void;
+  readonly onOpenTerminal?: (input: OpenTerminalInput) => void;
+  readonly onOpenTicket?: (ticketKey: string) => void;
+  readonly onCompactSession?: (session: AgentSession) => void;
+  readonly onUpdateAutoCompact?: (session: AgentSession, percent: number) => void;
+}
+
+const initialSessionLimit = 40;
+const sessionPageStep = 40;
+
+function formatTokens(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(2)}M`;
+  }
+  if (tokens >= 1000) {
+    return `${Math.round(tokens / 1000)}k`;
+  }
+  return String(tokens);
+}
+
+function computeCacheLabel(session: AgentSession, nowMs: number): {
+  readonly text: string;
+  readonly tone: "ok" | "new" | "hold" | "other";
+  readonly tooltip: string;
+} {
+  if (session.state === "active") {
+    if (session.cacheExpiresAt) {
+      const expiresMs = Date.parse(session.cacheExpiresAt);
+      const sec = Math.max(0, Math.floor((expiresMs - nowMs) / 1000));
+      const mins = Math.floor(sec / 60);
+      return {
+        text: `Active · ${mins}m cache`,
+        tone: "ok",
+        tooltip: "Session ran recently (<5m) with an active warm prompt cache.",
+      };
+    }
+    return {
+      text: "Active",
+      tone: "ok",
+      tooltip: "Session has recent activity (<5m ago).",
+    };
+  }
+  if (!session.cacheExpiresAt) {
+    return {
+      text: "Idle",
+      tone: "other",
+      tooltip: "Session is idle with no prompt cache expiry tracked.",
+    };
+  }
+  const expiresMs = Date.parse(session.cacheExpiresAt);
+  if (Number.isNaN(expiresMs)) {
+    return {
+      text: "Idle",
+      tone: "other",
+      tooltip: "Session is idle.",
+    };
+  }
+  const sec = Math.max(0, Math.floor((expiresMs - nowMs) / 1000));
+  if (sec === 0) {
+    return {
+      text: "Cache cold",
+      tone: "other",
+      tooltip: "Prompt cache TTL expired — resuming will rebuild cached context.",
+    };
+  }
+  const mins = Math.floor(sec / 60);
+  const remSec = sec % 60;
+  const clockText = `${mins}m ${String(remSec).padStart(2, "0")}s left`;
+  if (mins < 12) {
+    return {
+      text: `Expiring · ${clockText}`,
+      tone: "new",
+      tooltip: "Prompt cache expires in under 12 minutes — resume soon to keep it warm.",
+    };
+  }
+  return {
+    text: `Warm · ${clockText}`,
+    tone: "ok",
+    tooltip: "Prompt cache is still warm and ready for low-cost resume.",
+  };
+}
+
+function CacheCountdown({ session }: { readonly session: AgentSession }): ReactNode {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const expiresMs = session.cacheExpiresAt ? Date.parse(session.cacheExpiresAt) : Number.NaN;
+  const hasLiveTimer = !Number.isNaN(expiresMs) && expiresMs > nowMs;
+
+  useEffect(() => {
+    if (!hasLiveTimer) {
+      return;
+    }
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasLiveTimer]);
+
+  const cacheBadge = computeCacheLabel(session, nowMs);
+  return (
+    <Tooltip content={cacheBadge.tooltip}>
+      <span className={`stamp stamp-${cacheBadge.tone}`}>{cacheBadge.text}</span>
+    </Tooltip>
+  );
+}
+
+function formatRelativeAge(isoTimestamp: string): string {
+  const parsedMs = Date.parse(isoTimestamp);
+  if (Number.isNaN(parsedMs)) {
+    return "";
+  }
+  const diffSec = Math.max(0, Math.floor((Date.now() - parsedMs) / 1000));
+  if (diffSec < 60) {
+    return "just now";
+  }
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return `${diffMin}m ago`;
+  }
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 48) {
+    return `${diffHours}h ago`;
+  }
+  return `${Math.floor(diffHours / 24)}d ago`;
+}
+
+function activityPhaseBadge(session: AgentSession): {
+  readonly text: string;
+  readonly tone: "ok" | "new" | "other";
+  readonly tooltip: string;
+} | null {
+  switch (session.activityPhase) {
+    case "running-tool":
+      return {
+        text: session.activeTool ? `Running ${session.activeTool}` : "Running tool",
+        tone: "new",
+        tooltip: "Agent appears to be actively executing a tool call right now.",
+      };
+    case "waiting-input":
+      return {
+        text: "Waiting on you",
+        tone: "ok",
+        tooltip: "Agent finished its last response and may be waiting for your input.",
+      };
+    case "thinking":
+      return {
+        text: "Thinking",
+        tone: "new",
+        tooltip: "Turn is open — agent is processing the latest prompt or tool output.",
+      };
+    default:
+      return null;
+  }
+}
+
+function sessionDotTone(session: AgentSession): "ok" | "new" | "other" {
+  if (session.activityPhase === "waiting-input" || session.state === "active") {
+    return "ok";
+  }
+  if (
+    session.activityPhase === "running-tool" ||
+    session.activityPhase === "thinking" ||
+    session.state === "expiring"
+  ) {
+    return "new";
+  }
+  return "other";
+}
+
+function sessionContextMetrics(session: AgentSession): {
+  readonly effectiveLimit: number;
+  readonly hasCompactionLimit: boolean;
+  readonly pct: number;
+  readonly fillPct: number;
+  readonly fillToneClass: string;
+  readonly tooltipText: string;
+} {
+  const compactionLimit = session.compactionLimit ?? 0;
+  const hasCompactionLimit = compactionLimit > 0;
+  const effectiveLimit = hasCompactionLimit ? compactionLimit : session.contextWindow;
+  const pct =
+    effectiveLimit > 0
+      ? Math.min(100, Math.round((session.contextTokens / effectiveLimit) * 100))
+      : 0;
+  const fillPct = session.contextTokens > 0 ? Math.max(2, pct) : 0;
+  const fillToneClass =
+    pct >= 85
+      ? "radar-meter-fill radar-meter-fill-high"
+      : pct >= 65
+        ? "radar-meter-fill radar-meter-fill-warn"
+        : "radar-meter-fill";
+  const tooltipText = hasCompactionLimit
+    ? `Compaction limit: ${formatTokens(effectiveLimit)} · Model window: ${formatTokens(session.contextWindow)}`
+    : `Model window: ${formatTokens(session.contextWindow)}`;
+  return { effectiveLimit, hasCompactionLimit, pct, fillPct, fillToneClass, tooltipText };
+}
+
+function compareSessions(left: AgentSession, right: AgentSession): number {
+  const rank = (session: AgentSession): number => {
+    if (session.state === "active") return 0;
+    if (session.state === "expiring") return 1;
+    if (session.state === "warm") return 2;
+    return 3;
+  };
+  const rankDiff = rank(left) - rank(right);
+  if (rankDiff !== 0) {
+    return rankDiff;
+  }
+  return Date.parse(right.lastActivityAt) - Date.parse(left.lastActivityAt);
+}
+
+function resolveSessionAutoCompactPct(session: AgentSession): number {
+  if (session.autoCompactPct && session.autoCompactPct > 0) {
+    return Math.min(95, Math.max(20, session.autoCompactPct));
+  }
+  if (session.compactionLimit && session.compactionLimit > 0 && session.contextWindow > 0) {
+    const computed = Math.round((session.compactionLimit * 100) / session.contextWindow);
+    return Math.min(95, Math.max(20, computed));
+  }
+  return 0;
+}
+
+function formatHarnessChip(session: AgentSession): string {
+  if (session.harness === "antigravity") {
+    return session.surface === "cli" ? "antigravity cli" : "antigravity app";
+  }
+  return session.harness;
+}
+
+function autoCompactSourceLabel(session: AgentSession): string {
+  switch (session.harness) {
+    case "claude":
+      return "~/.claude/settings.json";
+    case "codex":
+      return "~/.codex/config.toml";
+    case "antigravity":
+      return session.surface === "cli"
+        ? "Cockpit via agy /compact"
+        : "Alert only (App desktop)";
+  }
+}
+
+interface ContextBarControlsProps {
+  readonly session: AgentSession;
+  readonly isCompacting: boolean;
+  readonly onCompact?: (session: AgentSession) => void;
+  readonly onCopyCommand?: (command: string, label: string) => void;
+  readonly onUpdateAutoCompact?: (session: AgentSession, percent: number) => void;
+}
+
+function ContextBarControls({
+  session,
+  isCompacting,
+  onCompact,
+  onCopyCommand,
+  onUpdateAutoCompact,
+}: ContextBarControlsProps): ReactNode {
+  const persistedPct = resolveSessionAutoCompactPct(session);
+  const [draftEnabled, setDraftEnabled] = useState<boolean>(persistedPct > 0);
+  const [draftPct, setDraftPct] = useState<number>(persistedPct > 0 ? persistedPct : 75);
+  const [lastEnabledPct, setLastEnabledPct] = useState<number>(
+    persistedPct > 0 ? persistedPct : 75,
+  );
+  const isSlidingRef = useRef<boolean>(false);
+  const latestDraftPctRef = useRef<number>(draftPct);
+  const lastCommittedRef = useRef<{ sessionId: string; pct: number }>({
+    sessionId: session.sessionId,
+    pct: persistedPct,
+  });
+
+  useEffect(() => {
+    const nextEnabled = persistedPct > 0;
+    setDraftEnabled(nextEnabled);
+    if (nextEnabled) {
+      setDraftPct(persistedPct);
+      setLastEnabledPct(persistedPct);
+      latestDraftPctRef.current = persistedPct;
+    }
+    lastCommittedRef.current = {
+      sessionId: session.sessionId,
+      pct: persistedPct,
+    };
+  }, [session.sessionId, persistedPct]);
+
+  const commitThreshold = (nextPct: number): void => {
+    if (
+      lastCommittedRef.current.sessionId === session.sessionId &&
+      lastCommittedRef.current.pct === nextPct
+    ) {
+      return;
+    }
+    lastCommittedRef.current = {
+      sessionId: session.sessionId,
+      pct: nextPct,
+    };
+    onUpdateAutoCompact?.(session, nextPct);
+  };
+
+  const rawUsagePct =
+    session.contextWindow > 0
+      ? Math.round((session.contextTokens / session.contextWindow) * 100)
+      : 0;
+  const usagePct = Math.min(100, Math.max(0, rawUsagePct));
+  const fillPct = session.contextTokens > 0 ? Math.max(2, usagePct) : 0;
+  const fillToneClass = draftEnabled
+    ? usagePct >= draftPct
+      ? "radar-meter-fill radar-meter-fill-high"
+      : usagePct >= draftPct - 10
+        ? "radar-meter-fill radar-meter-fill-warn"
+        : "radar-meter-fill"
+    : usagePct >= 85
+      ? "radar-meter-fill radar-meter-fill-high"
+      : usagePct >= 65
+        ? "radar-meter-fill radar-meter-fill-warn"
+        : "radar-meter-fill";
+
+  const targetTokensLabel = formatTokens(Math.round((session.contextWindow * draftPct) / 100));
+  const isDesktopApp = session.harness === "antigravity" && session.surface === "app";
+  const handleCopySlashCompact = (): void => {
+    onCopyCommand?.("/compact", "Copied /compact — paste it in Antigravity App");
+  };
+
+  return (
+    <div className="context-bar-container">
+      <div className="context-bar-row">
+        <div className="context-bar-interactive">
+          <div
+            className="context-bar-track"
+            role="progressbar"
+            aria-label="Context usage"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={usagePct}
+          >
+            <span className={fillToneClass} style={{ width: `${fillPct}%` }} />
+          </div>
+          <input
+            type="range"
+            min={20}
+            max={95}
+            step={5}
+            value={draftPct}
+            aria-label="Auto-compact threshold"
+            title={
+              draftEnabled
+                ? `Auto-compact threshold: ${draftPct}% (${targetTokensLabel})`
+                : "Drag to enable and set auto-compact threshold"
+            }
+            className="context-bar-slider"
+            onPointerDown={() => {
+              isSlidingRef.current = true;
+            }}
+            onChange={(event) => {
+              const nextPct = Number(event.target.value);
+              setDraftEnabled(true);
+              setDraftPct(nextPct);
+              setLastEnabledPct(nextPct);
+              latestDraftPctRef.current = nextPct;
+              if (!isSlidingRef.current) {
+                commitThreshold(nextPct);
+              }
+            }}
+            onPointerUp={() => {
+              if (isSlidingRef.current) {
+                isSlidingRef.current = false;
+                commitThreshold(latestDraftPctRef.current);
+              }
+            }}
+            onPointerCancel={() => {
+              isSlidingRef.current = false;
+            }}
+            onBlur={() => {
+              if (isSlidingRef.current) {
+                isSlidingRef.current = false;
+                commitThreshold(latestDraftPctRef.current);
+              }
+            }}
+          />
+          <span
+            className={
+              draftEnabled
+                ? "context-bar-marker"
+                : "context-bar-marker context-bar-marker-off"
+            }
+            style={{ left: `${draftPct}%` }}
+            aria-hidden="true"
+          >
+            {draftEnabled ? <span className="context-bar-threshold" /> : null}
+            <span className="context-bar-thumb" />
+          </span>
+        </div>
+
+        <span className="ledger-row-note context-bar-readout">
+          {formatTokens(session.contextTokens)} / {formatTokens(session.contextWindow)} ({usagePct}
+          %)
+        </span>
+
+        {isDesktopApp ? (
+          <button type="button" className="btn" onClick={handleCopySlashCompact}>
+            Copy /compact
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn"
+            disabled={isCompacting || session.contextTokens === 0}
+            onClick={() => onCompact?.(session)}
+          >
+            {isCompacting ? "Compacting..." : "Compact"}
+          </button>
+        )}
+      </div>
+
+      <div className="context-bar-meta">
+        <button
+          type="button"
+          className={
+            draftEnabled
+              ? "btn context-bar-toggle context-bar-toggle-active"
+              : "btn context-bar-toggle"
+          }
+          aria-pressed={draftEnabled}
+          onClick={() => {
+            if (draftEnabled) {
+              setDraftEnabled(false);
+              commitThreshold(0);
+              return;
+            }
+            const nextPct = lastEnabledPct > 0 ? lastEnabledPct : 75;
+            setDraftEnabled(true);
+            setDraftPct(nextPct);
+            latestDraftPctRef.current = nextPct;
+            commitThreshold(nextPct);
+          }}
+        >
+          {draftEnabled ? `Auto-compact: ${draftPct}% (${targetTokensLabel})` : "Auto-compact: Off"}
+        </button>
+        <span className="code-chip">{autoCompactSourceLabel(session)}</span>
+      </div>
+
+      {isDesktopApp && draftEnabled && usagePct >= draftPct ? (
+        <div className="compact-alert-banner" role="status">
+          <span>
+            Context reached {draftPct}% threshold — paste <code>/compact</code> in Antigravity App
+          </span>
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: "2px 8px", fontSize: "0.75rem" }}
+            onClick={handleCopySlashCompact}
+          >
+            Copy /compact
+          </button>
+        </div>
+      ) : null}
+
+      {!isDesktopApp && session.compactError ? (
+        <div className="compact-error-banner" role="alert">
+          <span>Auto-compact error: {session.compactError}</span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function RadarSessionRow({
+  session,
+  onCopyResume,
+  onOpenEditor,
+  onOpenTerminal,
+}: {
+  readonly session: AgentSession;
+  readonly onCopyResume: (command: string) => void;
+  readonly onOpenEditor: (targetPath: string) => void;
+  readonly onOpenTerminal?: (input: OpenTerminalInput) => void;
+}): ReactNode {
+  const metrics = sessionContextMetrics(session);
+  const phaseBadge = activityPhaseBadge(session);
+  const relativeAge = formatRelativeAge(session.lastActivityAt);
+
+  return (
+    <div className="ledger-row">
+      <div className="ledger-row-main">
+        <div className="ledger-row-meta">
+          <span className={`status-dot status-dot-${sessionDotTone(session)}`} />
+          <span className="code-chip">{session.harness}</span>
+          <span className="code-chip">{session.shortId}</span>
+          {session.matchedRepo ? (
+            <span className="code-chip">{session.matchedRepo}</span>
+          ) : null}
+          {session.branch ? <span className="code-chip">{session.branch}</span> : null}
+          {session.model ? (
+            <span className="ledger-row-note" style={{ margin: 0 }}>
+              {session.model}
+            </span>
+          ) : null}
+          {relativeAge ? (
+            <span className="ledger-row-note" style={{ margin: 0 }}>
+              · {relativeAge}
+            </span>
+          ) : null}
+        </div>
+
+        <h3 className="ledger-row-title">{session.title}</h3>
+        {session.lastSnippet ? (
+          <p className="ledger-row-note" style={{ margin: "4px 0 0" }}>
+            <InlineMarkdown text={session.lastSnippet} />
+          </p>
+        ) : null}
+
+        <div className="ledger-row-meta" style={{ marginTop: "6px", marginBottom: 0 }}>
+          {metrics.effectiveLimit > 0 ? (
+            <Tooltip content={metrics.tooltipText}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                <span
+                  className="radar-meter"
+                  role="progressbar"
+                  aria-label="Context usage"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={metrics.pct}
+                >
+                  <span
+                    className={metrics.fillToneClass}
+                    style={{ width: `${metrics.fillPct}%` }}
+                  />
+                </span>
+                <span className="ledger-row-note" style={{ margin: 0 }}>
+                  {formatTokens(session.contextTokens)} /{" "}
+                  {formatTokens(metrics.effectiveLimit)}
+                  {metrics.hasCompactionLimit ? " compact" : ""} ({metrics.pct}%)
+                </span>
+              </span>
+            </Tooltip>
+          ) : (
+            <span className="ledger-row-note" style={{ margin: 0 }}>
+              {formatTokens(session.totalTokens)} tokens
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="ledger-row-actions">
+        {phaseBadge ? (
+          <Tooltip content={phaseBadge.tooltip}>
+            <span className={`stamp stamp-${phaseBadge.tone}`}>{phaseBadge.text}</span>
+          </Tooltip>
+        ) : null}
+        <CacheCountdown session={session} />
+        {session.cwd && session.belongsToWorkspace && onOpenTerminal ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() =>
+              onOpenTerminal({
+                path: session.cwd,
+                harness: session.harness,
+                sessionId: session.sessionId,
+              })
+            }
+          >
+            Resume in Terminal
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="btn"
+          onClick={() => onCopyResume(session.resumeCommand)}
+        >
+          Copy resume
+        </button>
+        {session.cwd && session.belongsToWorkspace ? (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onOpenEditor(session.cwd)}
+          >
+            VS Code
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function RadarView({
+  radar,
+  client,
+  tickets = [],
+  repos = [],
+  masterWidth,
+  masterResizeHandle,
+  compactingSessionId,
+  isLiveConnected = false,
+  onCopyResume,
+  onCopyText,
+  onOpenEditor,
+  onOpenTerminal,
+  onOpenTicket,
+  onCompactSession,
+  onUpdateAutoCompact,
+}: RadarViewProps): ReactNode {
+  const [scope, setScope] = useState<"workspace" | "all">("workspace");
+  const [harnessFilter, setHarnessFilter] = useState<
+    "all" | "claude" | "codex" | "antigravity"
+  >("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [visibleLimit, setVisibleLimit] = useState<number>(initialSessionLimit);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [timelineState, setTimelineState] = useState<AsyncState<SessionTimeline> | null>(
+    null,
+  );
+
+  if (!radar) {
+    return (
+      <div className="single-pane">
+        <p className="ledger-row-note">Loading agent radar...</p>
+      </div>
+    );
+  }
+
+  const workspaceCount = radar.sessions.filter((session) => session.belongsToWorkspace).length;
+  const scopedSessions =
+    scope === "workspace"
+      ? radar.sessions.filter((session) => session.belongsToWorkspace)
+      : radar.sessions;
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredSessions = [...scopedSessions]
+    .filter((session) => {
+      if (harnessFilter !== "all" && session.harness !== harnessFilter) {
+        return false;
+      }
+      if (normalizedQuery === "") {
+        return true;
+      }
+      const haystack = [
+        session.title,
+        session.matchedRepo ?? "",
+        session.branch,
+        session.shortId,
+        session.lastSnippet ?? "",
+        session.cwd,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(normalizedQuery);
+    })
+    .sort(compareSessions);
+
+  const visibleSessions = filteredSessions.slice(0, visibleLimit);
+  const remainingCount = Math.max(0, filteredSessions.length - visibleSessions.length);
+  const activeSession =
+    (selectedSessionId
+      ? filteredSessions.find((session) => session.sessionId === selectedSessionId)
+      : undefined) ??
+    filteredSessions[0] ??
+    null;
+
+  const activeSessionHarness = activeSession?.harness;
+  const activeSessionID = activeSession?.sessionId;
+  const activeSessionActivity = activeSession?.lastActivityAt;
+
+  useEffect(() => {
+    if (!client || !activeSessionHarness || !activeSessionID) {
+      setTimelineState(null);
+      return;
+    }
+    let cancelled = false;
+    setTimelineState((current) =>
+      current && current.status === "success" && current.data.sessionId === activeSessionID
+        ? current
+        : { status: "loading" },
+    );
+
+    client
+      .fetchSessionTimeline(activeSessionHarness, activeSessionID)
+      .then((timeline) => {
+        if (!cancelled) {
+          setTimelineState({ status: "success", data: timeline });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : "Failed to load activity";
+          setTimelineState({ status: "error", message });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionActivity, activeSessionHarness, activeSessionID, client]);
+
+  const activeMetrics = activeSession ? sessionContextMetrics(activeSession) : null;
+  const activePhase = activeSession ? activityPhaseBadge(activeSession) : null;
+  const matchedTicket = activeSession
+    ? findTicketForSession(activeSession, tickets, repos)
+    : null;
+  const isActiveDesktopApp =
+    activeSession !== null &&
+    activeSession.harness === "antigravity" &&
+    activeSession.surface === "app";
+
+  const splitStyle: CSSProperties | undefined = masterWidth
+    ? { "--master-width": `${masterWidth}px` }
+    : undefined;
+
+  return (
+    <section aria-labelledby="radar-heading" className="split-workspace" style={splitStyle}>
+      <div className="master-pane">
+        <div className="master-pane-header">
+          <div className="master-pane-title-row">
+            <h2 id="radar-heading" className="master-pane-title">
+              Agents (last 24h)
+            </h2>
+            <span className="ledger-row-note" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: "8px" }}>
+              {isLiveConnected ? (
+                <span className="live-pill">
+                  <span className="live-dot" aria-hidden="true" />
+                  Live
+                </span>
+              ) : null}
+              {filteredSessions.length} shown · {radar.sessions.length} on machine
+            </span>
+          </div>
+
+          <div className="filter-bar">
+            <button
+              type="button"
+              aria-pressed={scope === "workspace"}
+              className={scope === "workspace" ? "btn btn-primary" : "btn"}
+              onClick={() => {
+                setScope("workspace");
+                setVisibleLimit(initialSessionLimit);
+              }}
+            >
+              This workspace ({workspaceCount})
+            </button>
+            <button
+              type="button"
+              aria-pressed={scope === "all"}
+              className={scope === "all" ? "btn btn-primary" : "btn"}
+              onClick={() => {
+                setScope("all");
+                setVisibleLimit(initialSessionLimit);
+              }}
+            >
+              All machine sessions ({radar.sessions.length})
+            </button>
+          </div>
+
+          <div className="filter-bar">
+            <input
+              type="search"
+              data-cockpit-search="true"
+              aria-label="Filter sessions"
+              className="input-control"
+              style={{ flex: "1 1 140px", minWidth: 0 }}
+              placeholder="Filter repo, title, id..."
+              value={searchQuery}
+              onChange={(event) => {
+                setSearchQuery(event.target.value);
+                setVisibleLimit(initialSessionLimit);
+              }}
+            />
+            <button
+              type="button"
+              aria-pressed={harnessFilter === "all"}
+              className={harnessFilter === "all" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setHarnessFilter("all")}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              aria-pressed={harnessFilter === "claude"}
+              className={harnessFilter === "claude" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setHarnessFilter("claude")}
+            >
+              Claude
+            </button>
+            <button
+              type="button"
+              aria-pressed={harnessFilter === "codex"}
+              className={harnessFilter === "codex" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setHarnessFilter("codex")}
+            >
+              Codex
+            </button>
+            <button
+              type="button"
+              aria-pressed={harnessFilter === "antigravity"}
+              className={harnessFilter === "antigravity" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setHarnessFilter("antigravity")}
+            >
+              Antigravity
+            </button>
+          </div>
+        </div>
+
+        <div className="master-pane-list" role="listbox" aria-label="Agent sessions">
+          {visibleSessions.length === 0 ? (
+            <p className="ledger-row-note" style={{ padding: "12px" }}>
+              No matching sessions in this scope.
+            </p>
+          ) : (
+            visibleSessions.map((session) => {
+              const isSelected = activeSession?.sessionId === session.sessionId;
+              const age = formatRelativeAge(session.lastActivityAt);
+              const metrics = sessionContextMetrics(session);
+              return (
+                <button
+                  key={session.sessionId}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={
+                    isSelected ? "master-item master-item-active" : "master-item"
+                  }
+                  onClick={() => setSelectedSessionId(session.sessionId)}
+                >
+                  <div className="master-item-top">
+                    <span className="master-item-left-meta">
+                      <span className={`status-dot status-dot-${sessionDotTone(session)}`} />
+                      <span className="code-chip">{formatHarnessChip(session)}</span>
+                      {session.matchedRepo ? (
+                        <span>{session.matchedRepo}</span>
+                      ) : (
+                        <span>{session.shortId}</span>
+                      )}
+                    </span>
+                    <span>
+                      {metrics.effectiveLimit > 0 ? `${metrics.pct}% · ` : ""}
+                      {age}
+                    </span>
+                  </div>
+                  <div className="master-item-title">{session.title}</div>
+                  {session.lastSnippet ? (
+                    <p className="master-item-snippet">
+                      <InlineMarkdown text={session.lastSnippet} />
+                    </p>
+                  ) : session.branch ? (
+                    <p className="master-item-snippet">{session.branch}</p>
+                  ) : null}
+                </button>
+              );
+            })
+          )}
+
+          {remainingCount > 0 ? (
+            <button
+              type="button"
+              className="btn"
+              style={{ marginTop: "6px" }}
+              onClick={() => setVisibleLimit((current) => current + sessionPageStep)}
+            >
+              Show {Math.min(sessionPageStep, remainingCount)} more ({remainingCount} left)
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {masterResizeHandle}
+
+      <div className="detail-pane">
+        {!activeSession || !activeMetrics ? (
+          <div className="detail-empty-state">
+            <strong>No agent session selected</strong>
+            <span>Select a session on the left to inspect its context and resume actions.</span>
+          </div>
+        ) : (
+          <div>
+            <div className="detail-header-card">
+              <div className="detail-header-top">
+                <div style={{ minWidth: 0, flex: "1 1 320px" }}>
+                  <div className="ledger-row-meta">
+                    <span className="code-chip">{formatHarnessChip(activeSession)}</span>
+                    <span className="code-chip">{activeSession.shortId}</span>
+                    {activeSession.matchedRepo ? (
+                      <span className="code-chip">{activeSession.matchedRepo}</span>
+                    ) : null}
+                    {activePhase ? (
+                      <Tooltip content={activePhase.tooltip}>
+                        <span className={`stamp stamp-${activePhase.tone}`}>
+                          {activePhase.text}
+                        </span>
+                      </Tooltip>
+                    ) : null}
+                    <CacheCountdown session={activeSession} />
+                  </div>
+                  <h3 className="detail-title">{activeSession.title}</h3>
+                </div>
+
+                <div className="ledger-row-actions">
+                  {matchedTicket && onOpenTicket ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => onOpenTicket(matchedTicket.key)}
+                    >
+                      Open Ticket ({matchedTicket.key}) →
+                    </button>
+                  ) : null}
+                  {activeSession.cwd && activeSession.belongsToWorkspace && onOpenTerminal ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() =>
+                        isActiveDesktopApp
+                          ? onOpenTerminal({ path: activeSession.cwd })
+                          : onOpenTerminal({
+                              path: activeSession.cwd,
+                              harness: activeSession.harness,
+                              sessionId: activeSession.sessionId,
+                            })
+                      }
+                    >
+                      {isActiveDesktopApp ? "Open Terminal" : "Resume in Terminal"}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={
+                      activeSession.cwd && activeSession.belongsToWorkspace && onOpenTerminal
+                        ? "btn"
+                        : "btn btn-primary"
+                    }
+                    onClick={() => onCopyResume(activeSession.resumeCommand)}
+                  >
+                    {isActiveDesktopApp ? "Copy link" : "Copy resume"}
+                  </button>
+                  {activeSession.cwd && activeSession.belongsToWorkspace ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => onOpenEditor(activeSession.cwd)}
+                    >
+                      VS Code
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {activeSession.lastSnippet ? (
+                <div className="snippet-callout">
+                  <InlineMarkdown text={activeSession.lastSnippet} />
+                </div>
+              ) : null}
+
+              <div style={{ marginTop: "12px" }}>
+                {activeMetrics.effectiveLimit > 0 && activeSession.contextWindow > 0 ? (
+                  <ContextBarControls
+                    session={activeSession}
+                    isCompacting={compactingSessionId === activeSession.sessionId}
+                    onCompact={onCompactSession}
+                    onCopyCommand={
+                      onCopyText ??
+                      ((text) => onCopyResume(text))
+                    }
+                    onUpdateAutoCompact={onUpdateAutoCompact}
+                  />
+                ) : (
+                  <span className="ledger-row-note" style={{ margin: 0 }}>
+                    {formatTokens(activeSession.totalTokens)} tokens
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="workspace-meta-grid">
+              <div>
+                <span className="situation-label">Model</span>
+                <span className="code-chip">{activeSession.model || "unknown"}</span>
+              </div>
+              <div>
+                <span className="situation-label">Last Activity</span>
+                <span>
+                  {formatRelativeAge(activeSession.lastActivityAt) ||
+                    activeSession.lastActivityAt}
+                </span>
+              </div>
+              {activeSession.branch ? (
+                <div>
+                  <span className="situation-label">Branch</span>
+                  <span className="code-chip">{activeSession.branch}</span>
+                </div>
+              ) : null}
+              <div>
+                <span className="situation-label">Session ID</span>
+                <span className="code-chip">{activeSession.sessionId}</span>
+              </div>
+              {activeSession.cwd ? (
+                <div style={{ gridColumn: "1 / -1" }}>
+                  <span className="situation-label">Working Directory</span>
+                  <span className="code-chip">{activeSession.cwd}</span>
+                </div>
+              ) : null}
+            </div>
+
+            {client ? (
+              <div className="timeline-card" aria-label="Recent activity">
+                <div className="timeline-card-header">
+                  <div className="section-heading" style={{ margin: 0 }}>
+                    <span>Recent activity</span>
+                  </div>
+                  {timelineState?.status === "success" ? (
+                    <span className="ledger-row-note" style={{ margin: 0 }}>
+                      {timelineState.data.events.length} recent event(s)
+                    </span>
+                  ) : null}
+                </div>
+
+                {!timelineState || timelineState.status === "loading" ? (
+                  <p className="ledger-row-note" style={{ margin: 0 }}>
+                    Loading recent turns...
+                  </p>
+                ) : timelineState.status === "error" ? (
+                  <p className="ledger-row-note" style={{ margin: 0, color: "var(--hold)" }}>
+                    {timelineState.message}
+                  </p>
+                ) : timelineState.data.events.length === 0 ? (
+                  <p className="ledger-row-note" style={{ margin: 0 }}>
+                    No turns or tool calls recorded yet.
+                  </p>
+                ) : (
+                  <div className="timeline-list">
+                    {timelineState.data.events.map((eventItem, index) => (
+                      <div
+                        key={`${eventItem.kind}-${eventItem.at}-${index}`}
+                        className="timeline-item"
+                      >
+                        <div className="timeline-item-main">
+                          <div className="timeline-item-top">
+                            <span className={`timeline-kind timeline-kind-${eventItem.kind}`}>
+                              {eventItem.kind.toUpperCase()}
+                            </span>
+                            {eventItem.toolName ? (
+                              <span className="code-chip">{eventItem.toolName}</span>
+                            ) : null}
+                            {eventItem.target ? (
+                              <span className="code-chip">{eventItem.target}</span>
+                            ) : null}
+                            {eventItem.tokens && eventItem.tokens > 0 ? (
+                              <span className="ledger-row-note" style={{ margin: 0 }}>
+                                {formatTokens(eventItem.tokens)} ctx
+                              </span>
+                            ) : null}
+                          </div>
+                          {eventItem.summary ? (
+                            <p className="timeline-summary">
+                              <InlineMarkdown text={eventItem.summary} />
+                            </p>
+                          ) : null}
+                        </div>
+                        {eventItem.at ? (
+                          <span className="timeline-item-age">
+                            {formatRelativeAge(eventItem.at)}
+                          </span>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

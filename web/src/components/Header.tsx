@@ -1,0 +1,293 @@
+import { useState, type ReactNode } from "react";
+import type { TriagePartition } from "../domain/triage";
+import type { ActiveTab, RadarSnapshot, Snapshot } from "../domain/types";
+import { Tooltip } from "./Tooltip";
+
+export type { ActiveTab } from "../domain/types";
+export type ColorTheme = "light" | "dark";
+
+interface HeaderProps {
+  readonly snapshot: Snapshot;
+  readonly partition: TriagePartition;
+  readonly radar: RadarSnapshot | null;
+  readonly activeTab: ActiveTab;
+  readonly theme: ColorTheme;
+  readonly isRefreshing: boolean;
+  readonly isLiveConnected?: boolean;
+  readonly onSelectTab: (tab: ActiveTab) => void;
+  readonly onToggleTheme: () => void;
+  readonly onRefresh: () => void;
+  readonly onSwitchWorkspace: (path: string) => void;
+  readonly onPickWorkspace?: () => Promise<boolean>;
+  readonly onOpenNewLane?: () => void;
+  readonly onToggleShortcutsHelp?: () => void;
+}
+
+export function Header({
+  snapshot,
+  partition,
+  radar,
+  activeTab,
+  theme,
+  isRefreshing,
+  isLiveConnected = false,
+  onSelectTab,
+  onToggleTheme,
+  onRefresh,
+  onSwitchWorkspace,
+  onPickWorkspace,
+  onOpenNewLane,
+  onToggleShortcutsHelp,
+}: HeaderProps): ReactNode {
+  const [showCustomPath, setShowCustomPath] = useState<boolean>(false);
+  const [customPath, setCustomPath] = useState<string>("");
+  const [isPickingFolder, setIsPickingFolder] = useState<boolean>(false);
+
+  const handleOpenClick = async (): Promise<void> => {
+    if (showCustomPath) {
+      setShowCustomPath(false);
+      return;
+    }
+    if (!onPickWorkspace) {
+      setShowCustomPath(true);
+      return;
+    }
+    setIsPickingFolder(true);
+    try {
+      const handled = await onPickWorkspace();
+      if (!handled) {
+        setShowCustomPath(true);
+      }
+    } finally {
+      setIsPickingFolder(false);
+    }
+  };
+
+  const worktreeCount = snapshot.repos.reduce(
+    (sum, repo) => sum + repo.worktrees.length,
+    0,
+  );
+  const openPrCount = snapshot.repos.reduce(
+    (sum, repo) => sum + repo.openPrs,
+    0,
+  );
+  const workspaceSessions = radar
+    ? radar.sessions.filter((session) => session.belongsToWorkspace)
+    : [];
+
+  return (
+    <aside className="sidebar-rail" aria-label="Cockpit navigation">
+      <div className="sidebar-brand">
+        <div className="sidebar-title-row">
+          <h1 className="letterhead-title">{snapshot.workspace.name}</h1>
+          <Tooltip content="Open a home-repo folder in system explorer">
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: "3px 8px", fontSize: "0.74rem" }}
+              disabled={isPickingFolder}
+              onClick={() => void handleOpenClick()}
+            >
+              {isPickingFolder ? "Picking..." : showCustomPath ? "Cancel" : "Open..."}
+            </button>
+          </Tooltip>
+        </div>
+
+        <div className="workspace-switcher">
+          {snapshot.workspaces.length > 0 ? (
+            <select
+              aria-label="Workspace"
+              className="input-control"
+              style={{ width: "100%" }}
+              value={snapshot.workspace.root}
+              onChange={(event) => onSwitchWorkspace(event.target.value)}
+            >
+              {snapshot.workspaces.map((entry) => (
+                <option key={entry.root} value={entry.root}>
+                  {entry.name} ({entry.root})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="code-chip">{snapshot.workspace.root}</span>
+          )}
+
+          {showCustomPath ? (
+            <form
+              style={{ display: "flex", flexDirection: "column", gap: "6px" }}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (customPath.trim() !== "") {
+                  onSwitchWorkspace(customPath.trim());
+                  setShowCustomPath(false);
+                  setCustomPath("");
+                }
+              }}
+            >
+              <input
+                type="text"
+                aria-label="Home-repo path"
+                className="input-control"
+                placeholder="Path to another home-repo..."
+                value={customPath}
+                onChange={(event) => setCustomPath(event.target.value)}
+              />
+              <button type="submit" className="btn btn-primary">
+                Switch workspace
+              </button>
+            </form>
+          ) : null}
+        </div>
+      </div>
+
+      {onOpenNewLane ? (
+        <Tooltip content="Create a ticket + isolated worktree and launch an agent (n)">
+          <button
+            type="button"
+            className="btn btn-primary sidebar-cta"
+            onClick={onOpenNewLane}
+          >
+            + New Lane
+          </button>
+        </Tooltip>
+      ) : null}
+
+      <nav className="sidebar-nav" role="tablist" aria-label="Cockpit views">
+        <div className="sidebar-group">
+          <div className="sidebar-group-label">Work</div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "needs-you"}
+            className="sidebar-nav-item"
+            onClick={() => onSelectTab("needs-you")}
+          >
+            <span>Needs You</span>
+            <span className="sidebar-nav-meta">
+              <span className="sidebar-count">{partition.needsYouCount}</span>
+              <span className="sidebar-shortcut">1</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "radar"}
+            className="sidebar-nav-item"
+            onClick={() => onSelectTab("radar")}
+          >
+            <span>Agents</span>
+            <span className="sidebar-nav-meta">
+              <span className="sidebar-count">{workspaceSessions.length}</span>
+              <span className="sidebar-shortcut">2</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "tickets"}
+            className="sidebar-nav-item"
+            onClick={() => onSelectTab("tickets")}
+          >
+            <span>All Tickets</span>
+            <span className="sidebar-nav-meta">
+              <span className="sidebar-count">{snapshot.tickets.length}</span>
+              <span className="sidebar-shortcut">4</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "repos"}
+            className="sidebar-nav-item"
+            onClick={() => onSelectTab("repos")}
+          >
+            <span>Repos &amp; Worktrees</span>
+            <span className="sidebar-nav-meta">
+              <span className="sidebar-count">{snapshot.repos.length}</span>
+              <span className="sidebar-shortcut">5</span>
+            </span>
+          </button>
+        </div>
+
+        <div className="sidebar-group">
+          <div className="sidebar-group-label">Cleanup</div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "sweep"}
+            className="sidebar-nav-item"
+            onClick={() => onSelectTab("sweep")}
+          >
+            <span>Sweep</span>
+            <span className="sidebar-nav-meta">
+              <span className="sidebar-count">{partition.sweepCount}</span>
+              <span className="sidebar-shortcut">3</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "archive"}
+            className="sidebar-nav-item"
+            onClick={() => onSelectTab("archive")}
+          >
+            <span>Notes &amp; Archive</span>
+            <span className="sidebar-nav-meta">
+              <span className="sidebar-count">
+                {snapshot.notes.length + snapshot.archive.length}
+              </span>
+              <span className="sidebar-shortcut">6</span>
+            </span>
+          </button>
+        </div>
+      </nav>
+
+      <div className="sidebar-footer">
+        <div className="sidebar-footer-summary">
+          <span>
+            <strong>{snapshot.repos.length}</strong> repos ·{" "}
+            <strong>{worktreeCount}</strong> worktrees ·{" "}
+            <strong>{openPrCount}</strong> PRs
+          </span>
+          {isLiveConnected ? (
+            <Tooltip content="Streaming live agent updates via Server-Sent Events">
+              <span className="live-pill">
+                <span className="live-dot" aria-hidden="true" />
+                Live
+              </span>
+            </Tooltip>
+          ) : null}
+        </div>
+        <div className="sidebar-footer-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={onRefresh}
+            disabled={isRefreshing}
+          >
+            {isRefreshing ? "Refreshing..." : "Refresh"}
+          </button>
+          <button type="button" className="btn" onClick={onToggleTheme}>
+            {theme === "light" ? "Dark" : "Light"}
+          </button>
+          {onToggleShortcutsHelp ? (
+            <Tooltip content="Keyboard shortcuts (?)">
+              <button
+                type="button"
+                className="btn"
+                aria-label="Keyboard shortcuts"
+                onClick={onToggleShortcutsHelp}
+              >
+                ?
+              </button>
+            </Tooltip>
+          ) : null}
+        </div>
+      </div>
+    </aside>
+  );
+}

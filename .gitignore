@@ -1,0 +1,13 @@
+# Binaries
+/home-cockpit
+/home-cockpit.exe
+*.exe
+
+# Node / Vite
+web/node_modules/
+web/dist/*
+!web/dist/.keep
+
+# Local OS / editor noise
+.DS_Store
+Thumbs.db

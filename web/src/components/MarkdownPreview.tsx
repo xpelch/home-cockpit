@@ -1,0 +1,165 @@
+import type { ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+
+interface MarkdownPreviewProps {
+  readonly content: string;
+}
+
+const gfmPlugins = [remarkGfm];
+
+function isSafeHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url.trim());
+}
+
+function safeMarkdownUrl(url: string): string {
+  const trimmed = url.trim();
+  if (
+    /^https?:\/\//i.test(trimmed) ||
+    /^mailto:/i.test(trimmed) ||
+    trimmed.startsWith("#")
+  ) {
+    return trimmed;
+  }
+  return "";
+}
+
+function renderEmphasis(text: string, keyPrefix: string): ReactNode[] {
+  const segments = text.split(/(~~[^~]+~~|\*\*[^*]+\*\*|\*[^*\n]+\*)/g);
+  return segments.map((part, index) => {
+    if (part.startsWith("~~") && part.endsWith("~~") && part.length >= 4) {
+      return <del key={`${keyPrefix}-del-${index}`}>{part.slice(2, -2)}</del>;
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+      return <strong key={`${keyPrefix}-bold-${index}`}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length >= 3) {
+      return <em key={`${keyPrefix}-italic-${index}`}>{part.slice(1, -1)}</em>;
+    }
+    return part;
+  });
+}
+
+function sanitizeTruncatedSnippet(raw: string): string {
+  let cleaned = raw;
+  const boldCount = (cleaned.match(/\*\*/g) ?? []).length;
+  if (boldCount % 2 === 1) {
+    cleaned = cleaned.replace(/\*\*([^*]*)$/, "$1");
+  }
+  const strikeCount = (cleaned.match(/~~/g) ?? []).length;
+  if (strikeCount % 2 === 1) {
+    cleaned = cleaned.replace(/~~([^~]*)$/, "$1");
+  }
+  const tickCount = (cleaned.match(/`/g) ?? []).length;
+  if (tickCount % 2 === 1) {
+    cleaned = cleaned.replace(/`([^`]*)$/, "$1");
+  }
+  return cleaned;
+}
+
+function renderInlineSpans(line: string, keyPrefix: string): ReactNode[] {
+  const tokenRegex = /(`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const parts = line.split(tokenRegex);
+
+  return parts.map((segment, index) => {
+    if (segment.startsWith("`") && segment.endsWith("`") && segment.length >= 2) {
+      return (
+        <code key={`${keyPrefix}-code-${index}`} className="code-chip">
+          {segment.slice(1, -1)}
+        </code>
+      );
+    }
+
+    const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(segment);
+    if (linkMatch) {
+      const label = linkMatch[1] ?? "";
+      const href = linkMatch[2] ?? "";
+      if (isSafeHttpUrl(href)) {
+        return (
+          <a
+            key={`${keyPrefix}-link-${index}`}
+            href={href}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {label}
+          </a>
+        );
+      }
+      return label;
+    }
+
+    return renderEmphasis(segment, `${keyPrefix}-text-${index}`);
+  });
+}
+
+const markdownComponents: Components = {
+  table({ children }) {
+    return (
+      <div className="markdown-table-wrap">
+        <table>{children}</table>
+      </div>
+    );
+  },
+  a({ href, children }) {
+    if (!href) {
+      return <span>{children}</span>;
+    }
+    if (href.startsWith("#")) {
+      return <a href={href}>{children}</a>;
+    }
+    return (
+      <a href={href} target="_blank" rel="noreferrer">
+        {children}
+      </a>
+    );
+  },
+  pre({ children }) {
+    return <pre className="code-preview">{children}</pre>;
+  },
+  input({ type, checked }) {
+    if (type !== "checkbox") {
+      return null;
+    }
+    return (
+      <input
+        type="checkbox"
+        checked={Boolean(checked)}
+        readOnly
+        disabled
+        className="markdown-task-checkbox"
+      />
+    );
+  },
+  img({ src, alt }) {
+    if (src && isSafeHttpUrl(src)) {
+      return (
+        <img
+          src={src}
+          alt={alt ?? ""}
+          loading="lazy"
+          className="markdown-image"
+        />
+      );
+    }
+    return <span>{alt ?? ""}</span>;
+  },
+};
+
+export function InlineMarkdown({ text }: { readonly text: string }): ReactNode {
+  return <>{renderInlineSpans(sanitizeTruncatedSnippet(text), "inline")}</>;
+}
+
+export function MarkdownPreview({ content }: MarkdownPreviewProps): ReactNode {
+  return (
+    <div className="markdown-preview">
+      <ReactMarkdown
+        remarkPlugins={gfmPlugins}
+        urlTransform={safeMarkdownUrl}
+        components={markdownComponents}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}
