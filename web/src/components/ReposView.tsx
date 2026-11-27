@@ -12,10 +12,17 @@ import type {
   WorkingTreeInspection,
   WorktreeStatus,
 } from "../domain/types";
+import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
 import { DiffViewer } from "./DiffViewer";
 import { InlineMarkdown } from "./MarkdownPreview";
 import { ResizeHandle } from "./ResizeHandle";
 import { Tooltip } from "./Tooltip";
+
+type RepoFilterMode = "all" | "attention";
+
+function parseRepoFilterMode(value: string): RepoFilterMode {
+  return value === "attention" ? "attention" : "all";
+}
 
 interface ReposViewProps {
   readonly repos: readonly RepoStatus[];
@@ -120,7 +127,7 @@ export function ReposView({
   onRemoveWorktree,
   onInspectSession,
 }: ReposViewProps): ReactNode {
-  const [filterMode, setFilterMode] = useState<"all" | "attention">("all");
+  const [filterMode, setFilterMode] = useState<RepoFilterMode>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [expandedPoolRepos, setExpandedPoolRepos] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -304,24 +311,15 @@ export function ReposView({
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
               />
-              <div className="filter-bar">
-                <button
-                  type="button"
-                  aria-pressed={filterMode === "all"}
-                  className={filterMode === "all" ? "btn btn-primary" : "btn"}
-                  onClick={() => setFilterMode("all")}
-                >
-                  All repos ({repos.length})
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={filterMode === "attention"}
-                  className={filterMode === "attention" ? "btn btn-primary" : "btn"}
-                  onClick={() => setFilterMode("attention")}
-                >
-                  Needs attention ({attentionRepos.length})
-                </button>
-              </div>
+              <select
+                aria-label="Repository filter"
+                className="input-control select-control-compact"
+                value={filterMode}
+                onChange={(event) => setFilterMode(parseRepoFilterMode(event.target.value))}
+              >
+                <option value="all">All repos ({repos.length})</option>
+                <option value="attention">Needs attention ({attentionRepos.length})</option>
+              </select>
             </>
           ) : null}
         </div>
@@ -541,24 +539,6 @@ export function ReposView({
                 </div>
 
                 <div className="ledger-row-actions">
-                  <button type="button" className="btn" onClick={loadInspection}>
-                    Refresh diff
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={fetchingRepo === activeTarget.repo.name}
-                    onClick={() => onGitFetch(activeTarget.repo.name)}
-                  >
-                    {fetchingRepo === activeTarget.repo.name ? "Fetching..." : "Fetch"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => onOpenTerminal({ path: activeTarget.path })}
-                  >
-                    Terminal
-                  </button>
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -566,40 +546,70 @@ export function ReposView({
                   >
                     VS Code
                   </button>
-                  {activeTarget.worktree?.canSafelyRemove ? (
-                    pendingRemovePath === activeTarget.path ? (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-danger-solid"
-                          onClick={() => {
-                            const targetRepoName = activeTarget.repo.name;
-                            const targetPath = activeTarget.path;
-                            setPendingRemovePath(null);
-                            selectTargetPath(activeTarget.repo.path);
-                            onRemoveWorktree(targetRepoName, targetPath);
-                          }}
-                        >
-                          Confirm remove
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => setPendingRemovePath(null)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
+                  {activeTarget.worktree?.canSafelyRemove &&
+                  pendingRemovePath === activeTarget.path ? (
+                    <>
                       <button
                         type="button"
-                        className="btn btn-danger"
-                        onClick={() => setPendingRemovePath(activeTarget.path)}
+                        className="btn btn-danger-solid"
+                        onClick={() => {
+                          const targetRepoName = activeTarget.repo.name;
+                          const targetPath = activeTarget.path;
+                          setPendingRemovePath(null);
+                          selectTargetPath(activeTarget.repo.path);
+                          onRemoveWorktree(targetRepoName, targetPath);
+                        }}
                       >
-                        Remove worktree
+                        Confirm remove
                       </button>
-                    )
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setPendingRemovePath(null)}
+                      >
+                        Cancel
+                      </button>
+                    </>
                   ) : null}
+                  <ActionMenu
+                    label="Actions"
+                    ariaLabel="Repository actions"
+                    items={(() => {
+                      const menuItems: ActionMenuItem[] = [
+                        {
+                          id: "terminal",
+                          label: "Open Terminal",
+                          onSelect: () => onOpenTerminal({ path: activeTarget.path }),
+                        },
+                        {
+                          id: "fetch",
+                          label:
+                            fetchingRepo === activeTarget.repo.name
+                              ? "Fetching..."
+                              : "Git Fetch",
+                          disabled: fetchingRepo === activeTarget.repo.name,
+                          onSelect: () => onGitFetch(activeTarget.repo.name),
+                        },
+                        {
+                          id: "refresh-diff",
+                          label: "Refresh diff",
+                          onSelect: loadInspection,
+                        },
+                      ];
+                      if (
+                        activeTarget.worktree?.canSafelyRemove &&
+                        pendingRemovePath !== activeTarget.path
+                      ) {
+                        menuItems.push({
+                          id: "remove-worktree",
+                          label: "Remove worktree",
+                          tone: "danger",
+                          onSelect: () => setPendingRemovePath(activeTarget.path),
+                        });
+                      }
+                      return menuItems;
+                    })()}
+                  />
                 </div>
               </div>
             </div>

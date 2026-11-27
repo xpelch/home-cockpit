@@ -24,6 +24,7 @@ import type {
   Ticket,
   WorkingTreeInspection,
 } from "../domain/types";
+import { ActionMenu } from "./ActionMenu";
 import { DiffViewer } from "./DiffViewer";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DecisionGroupCard } from "./NeedsYouView";
@@ -287,32 +288,33 @@ export function TicketWorkspace({
           >
             Open in VS Code
           </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => onOpenTerminal({ path: gitTargetPath ?? ticket.relativeDir })}
-          >
-            Terminal
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => onCopyTicketPrompt(ticket)}
-          >
-            Copy resume prompt
-          </button>
           {prHref ? (
             <a href={prHref} target="_blank" rel="noreferrer" className="btn">
               Open PR
             </a>
           ) : null}
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={() => onArchiveTicket(ticket.key)}
-          >
-            Archive
-          </button>
+          <ActionMenu
+            label="Actions"
+            ariaLabel="Ticket actions"
+            items={[
+              {
+                id: "terminal",
+                label: "Open Terminal",
+                onSelect: () => onOpenTerminal({ path: gitTargetPath ?? ticket.relativeDir }),
+              },
+              {
+                id: "copy-resume",
+                label: "Copy resume prompt",
+                onSelect: () => onCopyTicketPrompt(ticket),
+              },
+              {
+                id: "archive",
+                label: "Archive ticket",
+                tone: "danger",
+                onSelect: () => onArchiveTicket(ticket.key),
+              },
+            ]}
+          />
         </div>
       </div>
 
@@ -432,39 +434,6 @@ export function TicketWorkspace({
                 />
               </div>
             ) : null}
-
-            <div className="ledger-row-actions" style={{ marginTop: "20px" }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setSubTab("diff")}
-              >
-                Inspect Diff &amp; Commits
-              </button>
-              {ticket.matchedPr ? (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setSubTab("pr")}
-                >
-                  Inspect PR #{ticket.matchedPr.number} &amp; CI
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setSubTab("docs")}
-              >
-                Open Docs ({orderedFiles.length})
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setSubTab("sessions")}
-              >
-                Related Sessions ({relatedSessions.length})
-              </button>
-            </div>
           </div>
         ) : subTab === "diff" ? (
           !gitTargetPath ? (

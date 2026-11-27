@@ -53,4 +53,34 @@ describe("FleetBoardView", () => {
     await user.click(within(waitingCol).getByRole("button", { name: "Inspect" }));
     expect(onSelectSession).toHaveBeenCalledWith("s-wait");
   });
+
+  it("moves secondary card actions into a compact menu when Resume is primary", async () => {
+    const user = userEvent.setup();
+    const onSelectSession = vi.fn();
+    const onOpenTerminal = vi.fn();
+    const onCompactSession = vi.fn();
+    const session = buildSession({
+      sessionId: "s-run",
+      title: "Running task",
+      activityPhase: "running-tool",
+    });
+
+    render(
+      <FleetBoardView
+        sessions={[session]}
+        onSelectSession={onSelectSession}
+        onOpenTerminal={onOpenTerminal}
+        onCompactSession={onCompactSession}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Resume" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Actions for Running task" }));
+    await user.click(screen.getByRole("menuitem", { name: "Compact context" }));
+    expect(onCompactSession).toHaveBeenCalledWith(session);
+
+    await user.click(screen.getByRole("button", { name: "Actions for Running task" }));
+    await user.click(screen.getByRole("menuitem", { name: "Inspect session" }));
+    expect(onSelectSession).toHaveBeenCalledWith("s-run");
+  });
 });

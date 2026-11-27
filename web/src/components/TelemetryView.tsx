@@ -9,7 +9,12 @@ interface TelemetryViewProps {
   readonly onSelectSession?: (sessionId: string) => void;
 }
 
-const dayWindows: readonly number[] = [1, 7, 14, 30];
+const dayWindowOptions: readonly { readonly days: number; readonly label: string }[] = [
+  { days: 1, label: "Last 24h (1d)" },
+  { days: 7, label: "Last 7 days (7d)" },
+  { days: 14, label: "Last 14 days (14d)" },
+  { days: 30, label: "Last 30 days (30d)" },
+];
 
 function formatUSD(amount: number): string {
   if (amount >= 1000) {
@@ -55,17 +60,18 @@ export function TelemetryView({
         </div>
 
         <div className="filter-bar" style={{ margin: 0 }}>
-          {dayWindows.map((windowDays) => (
-            <button
-              key={windowDays}
-              type="button"
-              aria-pressed={days === windowDays}
-              className={days === windowDays ? "btn btn-primary" : "btn"}
-              onClick={() => onChangeDays(windowDays)}
-            >
-              {windowDays}d
-            </button>
-          ))}
+          <select
+            aria-label="Time window"
+            className="input-control select-control-compact"
+            value={String(days)}
+            onChange={(event) => onChangeDays(Number(event.target.value))}
+          >
+            {dayWindowOptions.map((option) => (
+              <option key={option.days} value={String(option.days)}>
+                {option.label}
+              </option>
+            ))}
+          </select>
           <button type="button" className="btn" onClick={onRefresh}>
             Refresh
           </button>

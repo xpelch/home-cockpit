@@ -377,6 +377,10 @@ a {
   overflow: hidden;
 }
 
+.master-item-left-meta .code-chip {
+  flex-shrink: 0;
+}
+
 .master-item-title {
   margin: 0;
   font-size: 0.92rem;
@@ -2710,4 +2714,132 @@ a {
   border: 1px solid var(--rule);
   border-radius: 7px;
   background-color: var(--sheet-subtle);
+}
+
+/* Dropdown Menus & Compact Select Controls */
+
+.action-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.sidebar-footer-grid .action-menu {
+  width: 100%;
+}
+
+.sidebar-footer-grid .action-menu-trigger {
+  width: 100%;
+}
+
+.action-menu-trigger-compact {
+  padding: 4px 7px;
+  min-width: 28px;
+}
+
+.action-menu-chevron {
+  flex: 0 0 auto;
+  opacity: 0.78;
+}
+
+.action-menu-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 176px;
+  max-width: 240px;
+  padding: 4px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  background-color: var(--sheet);
+  box-shadow: var(--sheet-shadow);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.action-menu-popover-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.action-menu-popover-left {
+  right: auto;
+  left: 0;
+}
+
+.action-menu-popover-fixed {
+  position: fixed;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  z-index: 110;
+}
+
+.action-menu-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.action-menu-item:hover:not(:disabled) {
+  background-color: var(--row-hover);
+  color: var(--accent);
+}
+
+.action-menu-item-active {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.action-menu-item-danger {
+  color: var(--hold);
+}
+
+.action-menu-item-danger:hover:not(:disabled) {
+  background-color: var(--precedent);
+  color: var(--hold);
+}
+
+.action-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.compact-select-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.compact-select-span-2 {
+  grid-column: 1 / -1;
+}
+
+.select-control-compact {
+  font-size: 0.78rem;
+  padding: 4px 8px;
+  min-width: 0;
+}
+
+.steer-preset-select {
+  flex: 0 1 186px;
+  min-width: 152px;
+  font-size: 0.8rem;
+  padding: 6px 8px;
 }

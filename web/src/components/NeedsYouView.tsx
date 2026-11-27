@@ -12,6 +12,7 @@ import type {
   SaveDecisionInput,
   Ticket,
 } from "../domain/types";
+import { ActionMenu } from "./ActionMenu";
 import { Tooltip } from "./Tooltip";
 
 interface NeedsYouViewProps {
@@ -157,16 +158,23 @@ export function DecisionGroupCard({
           >
             Copy Dispatch Prompt
           </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => onOpenEditor(group.relativePath)}
-          >
-            VS Code
-          </button>
-          <button type="button" className="btn btn-danger" onClick={onArchive}>
-            Archive
-          </button>
+          <ActionMenu
+            compact
+            ariaLabel={`Actions for ${group.title}`}
+            items={[
+              {
+                id: "vscode",
+                label: "Open in VS Code",
+                onSelect: () => onOpenEditor(group.relativePath),
+              },
+              {
+                id: "archive",
+                label: "Archive",
+                tone: "danger",
+                onSelect: onArchive,
+              },
+            ]}
+          />
         </div>
       </div>
 
@@ -396,20 +404,22 @@ export function NeedsYouView({
           <Tooltip content={ticketStageTooltip(ticket.stage)}>
             <span className={`stamp stamp-${tone}`}>{ticket.stageLabel}</span>
           </Tooltip>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => onCopyTicketPrompt(ticket)}
-          >
-            Copy prompt
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => onOpenEditor(ticket.relativeDir)}
-          >
-            VS Code
-          </button>
+          <ActionMenu
+            compact
+            ariaLabel={`Actions for ${ticket.key}`}
+            items={[
+              {
+                id: "copy-prompt",
+                label: "Copy resume prompt",
+                onSelect: () => onCopyTicketPrompt(ticket),
+              },
+              {
+                id: "vscode",
+                label: "Open in VS Code",
+                onSelect: () => onOpenEditor(ticket.relativeDir),
+              },
+            ]}
+          />
         </div>
       </div>
     );
@@ -498,10 +508,11 @@ export function NeedsYouView({
                 <button type="button" className="btn" onClick={onOpenFleetBoard}>
                   Fleet Board →
                 </button>
-              ) : null}
-              <button type="button" className="btn" onClick={onGoToRadar}>
-                Open Agents →
-              </button>
+              ) : (
+                <button type="button" className="btn" onClick={onGoToRadar}>
+                  Open Agents →
+                </button>
+              )}
             </div>
           </div>
           <div className="live-agents-mini-grid">
@@ -541,15 +552,6 @@ export function NeedsYouView({
                     {formatRemaining(session, nowMs)}
                   </div>
                   <div className="fleet-card-actions" style={{ marginTop: "4px" }}>
-                    {onInspectSession ? (
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => onInspectSession(session.sessionId)}
-                      >
-                        Inspect
-                      </button>
-                    ) : null}
                     {session.cwd ? (
                       <button
                         type="button"
@@ -565,6 +567,14 @@ export function NeedsYouView({
                         }
                       >
                         {isDesktopApp ? "Open Terminal" : "Resume in Terminal"}
+                      </button>
+                    ) : onInspectSession ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => onInspectSession(session.sessionId)}
+                      >
+                        Inspect
                       </button>
                     ) : null}
                   </div>
@@ -699,13 +709,18 @@ export function NeedsYouView({
                   >
                     Copy resume
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => onArchiveItem("handoff", handoff.filename)}
-                  >
-                    Archive
-                  </button>
+                  <ActionMenu
+                    compact
+                    ariaLabel={`Actions for ${handoff.title}`}
+                    items={[
+                      {
+                        id: "archive",
+                        label: "Archive",
+                        tone: "danger",
+                        onSelect: () => onArchiveItem("handoff", handoff.filename),
+                      },
+                    ]}
+                  />
                 </div>
               </div>
             ))}

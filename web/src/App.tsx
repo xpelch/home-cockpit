@@ -1105,7 +1105,6 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           setSpawnLaneError(null);
           setShowNewLaneModal(true);
         }}
-        onOpenCommandPalette={() => setShowCommandPalette(true)}
         onToggleShortcutsHelp={() => setShowShortcutsHelp((current) => !current)}
       />
 

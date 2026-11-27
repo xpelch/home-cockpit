@@ -144,3 +144,31 @@ export function ChevronRightIcon({ className = "context-chevron" }: IconProps): 
     </svg>
   );
 }
+
+export function ChevronDownIcon({ className = "action-menu-chevron" }: IconProps): ReactNode {
+  return (
+    <svg {...baseProps} width={13} height={13} className={className}>
+      <path d="M3.5 6L8 10.5 12.5 6" />
+    </svg>
+  );
+}
+
+export function MoreHorizontalIcon({ className = "sidebar-icon" }: IconProps): ReactNode {
+  return (
+    <svg {...baseProps} className={className} fill="currentColor" stroke="none">
+      <circle cx="3.5" cy="8" r="1.3" />
+      <circle cx="8" cy="8" r="1.3" />
+      <circle cx="12.5" cy="8" r="1.3" />
+    </svg>
+  );
+}
+
+export function SlidersIcon({ className = "sidebar-icon" }: IconProps): ReactNode {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M2.5 4.5h11M2.5 11.5h11" />
+      <circle cx="6" cy="4.5" r="1.6" fill="var(--card-bg)" />
+      <circle cx="10.5" cy="11.5" r="1.6" fill="var(--card-bg)" />
+    </svg>
+  );
+}

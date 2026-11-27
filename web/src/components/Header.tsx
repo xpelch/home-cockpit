@@ -1,18 +1,16 @@
 import { useState, type ReactNode } from "react";
 import type { TriagePartition } from "../domain/triage";
 import type { ActiveTab, RadarSnapshot, Snapshot } from "../domain/types";
+import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
 import {
   ArchiveIcon,
-  BellIcon,
   ChartIcon,
   GitBranchIcon,
   InboxIcon,
-  MoonIcon,
   PlusIcon,
   RadarIcon,
   RefreshIcon,
-  SearchIcon,
-  SunIcon,
+  SlidersIcon,
   SweepIcon,
   TicketIcon,
 } from "./Icons";
@@ -38,7 +36,6 @@ interface HeaderProps {
   readonly onSwitchWorkspace: (path: string) => void;
   readonly onPickWorkspace?: () => Promise<boolean>;
   readonly onOpenNewLane?: () => void;
-  readonly onOpenCommandPalette?: () => void;
   readonly onToggleShortcutsHelp?: () => void;
 }
 
@@ -59,7 +56,6 @@ export function Header({
   onSwitchWorkspace,
   onPickWorkspace,
   onOpenNewLane,
-  onOpenCommandPalette,
   onToggleShortcutsHelp,
 }: HeaderProps): ReactNode {
   const [showCustomPath, setShowCustomPath] = useState<boolean>(false);
@@ -97,6 +93,29 @@ export function Header({
   const workspaceSessions = radar
     ? radar.sessions.filter((session) => session.belongsToWorkspace)
     : [];
+
+  const settingsMenuItems: ActionMenuItem[] = [
+    {
+      id: "theme",
+      label: theme === "light" ? "Dark theme" : "Light theme",
+      onSelect: onToggleTheme,
+    },
+  ];
+  if (onToggleAlerts) {
+    settingsMenuItems.push({
+      id: "alerts",
+      label: alertsEnabled ? "Desktop alerts: On" : "Desktop alerts: Off",
+      active: alertsEnabled,
+      onSelect: onToggleAlerts,
+    });
+  }
+  if (onToggleShortcutsHelp) {
+    settingsMenuItems.push({
+      id: "shortcuts",
+      label: "Keyboard shortcuts (?)",
+      onSelect: onToggleShortcutsHelp,
+    });
+  }
 
   return (
     <aside className="sidebar-rail" aria-label="Cockpit navigation">
@@ -175,20 +194,6 @@ export function Header({
             <span>New Lane</span>
           </button>
         </Tooltip>
-      ) : null}
-
-      {onOpenCommandPalette ? (
-        <button
-          type="button"
-          className="btn sidebar-palette-btn"
-          onClick={onOpenCommandPalette}
-        >
-          <span className="sidebar-nav-label">
-            <SearchIcon />
-            <span>Search / Jump...</span>
-          </span>
-          <kbd className="sidebar-shortcut">Ctrl+K</kbd>
-        </button>
       ) : null}
 
       <nav className="sidebar-nav" role="tablist" aria-label="Cockpit views">
@@ -364,44 +369,15 @@ export function Header({
             <RefreshIcon />
             <span>{isRefreshing ? "Refreshing" : "Refresh"}</span>
           </button>
-          <button
-            type="button"
-            className="btn sidebar-footer-btn"
-            onClick={onToggleTheme}
-          >
-            {theme === "light" ? <MoonIcon /> : <SunIcon />}
-            <span>{theme === "light" ? "Dark" : "Light"}</span>
-          </button>
-          {onToggleAlerts ? (
-            <Tooltip content="Browser notifications when an agent waits on you or prompt cache expires soon">
-              <button
-                type="button"
-                className={
-                  alertsEnabled
-                    ? "btn btn-choice-active sidebar-footer-btn"
-                    : "btn sidebar-footer-btn"
-                }
-                aria-pressed={alertsEnabled}
-                onClick={onToggleAlerts}
-              >
-                <BellIcon />
-                <span>{alertsEnabled ? "Alerts On" : "Alerts"}</span>
-              </button>
-            </Tooltip>
-          ) : null}
-          {onToggleShortcutsHelp ? (
-            <Tooltip content="Keyboard shortcuts (?)">
-              <button
-                type="button"
-                className="btn sidebar-footer-btn"
-                aria-label="Keyboard shortcuts"
-                onClick={onToggleShortcutsHelp}
-              >
-                <span>?</span>
-                <span>Shortcuts</span>
-              </button>
-            </Tooltip>
-          ) : null}
+          <ActionMenu
+            label="Settings"
+            ariaLabel="Cockpit settings"
+            icon={<SlidersIcon />}
+            direction="up"
+            align="right"
+            triggerClassName="btn sidebar-footer-btn"
+            items={settingsMenuItems}
+          />
         </div>
       </div>
     </aside>

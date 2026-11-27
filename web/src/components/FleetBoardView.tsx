@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { findTicketForSession } from "../domain/sessionLink";
 import type { AgentSession, OpenTerminalInput, RepoStatus, Ticket } from "../domain/types";
+import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
 import { InlineMarkdown } from "./MarkdownPreview";
 
 interface FleetBoardViewProps {
@@ -118,6 +119,35 @@ export function FleetBoardView({
                 const matchedTicket = findTicketForSession(session, tickets, repos);
                 const isDesktopApp =
                   session.harness === "antigravity" && session.surface === "app";
+                const canResumeTerminal = Boolean(
+                  session.cwd && session.belongsToWorkspace && onOpenTerminal && !isDesktopApp,
+                );
+                const cardMenuItems: ActionMenuItem[] = [];
+                if (canResumeTerminal) {
+                  cardMenuItems.push({
+                    id: "inspect",
+                    label: "Inspect session",
+                    onSelect: () => onSelectSession(session.sessionId),
+                  });
+                }
+                if (matchedTicket && onOpenTicket) {
+                  cardMenuItems.push({
+                    id: "ticket",
+                    label: `Open ticket ${matchedTicket.key}`,
+                    onSelect: () => onOpenTicket(matchedTicket.key),
+                  });
+                }
+                if (!isDesktopApp && onCompactSession && session.contextTokens > 0) {
+                  cardMenuItems.push({
+                    id: "compact",
+                    label:
+                      compactingSessionId === session.sessionId
+                        ? "Compacting..."
+                        : "Compact context",
+                    disabled: compactingSessionId === session.sessionId,
+                    onSelect: () => onCompactSession(session),
+                  });
+                }
 
                 return (
                   <article key={session.sessionId} className="fleet-card">
@@ -168,28 +198,12 @@ export function FleetBoardView({
                     ) : null}
 
                     <div className="fleet-card-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => onSelectSession(session.sessionId)}
-                      >
-                        Inspect
-                      </button>
-                      {matchedTicket && onOpenTicket ? (
+                      {canResumeTerminal ? (
                         <button
                           type="button"
-                          className="btn"
-                          onClick={() => onOpenTicket(matchedTicket.key)}
-                        >
-                          {matchedTicket.key}
-                        </button>
-                      ) : null}
-                      {session.cwd && session.belongsToWorkspace && onOpenTerminal && !isDesktopApp ? (
-                        <button
-                          type="button"
-                          className="btn"
+                          className="btn btn-primary"
                           onClick={() =>
-                            onOpenTerminal({
+                            onOpenTerminal?.({
                               path: session.cwd,
                               harness: session.harness,
                               sessionId: session.sessionId,
@@ -198,17 +212,21 @@ export function FleetBoardView({
                         >
                           Resume
                         </button>
-                      ) : null}
-                      {!isDesktopApp && onCompactSession && session.contextTokens > 0 ? (
+                      ) : (
                         <button
                           type="button"
-                          className="btn"
-                          disabled={compactingSessionId === session.sessionId}
-                          onClick={() => onCompactSession(session)}
+                          className="btn btn-primary"
+                          onClick={() => onSelectSession(session.sessionId)}
                         >
-                          {compactingSessionId === session.sessionId ? "..." : "Compact"}
+                          Inspect
                         </button>
-                      ) : null}
+                      )}
+                      <ActionMenu
+                        compact
+                        align="left"
+                        ariaLabel={`Actions for ${session.title}`}
+                        items={cardMenuItems}
+                      />
                     </div>
                   </article>
                 );

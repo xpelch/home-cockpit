@@ -271,25 +271,32 @@ describe("RadarView context bar controls", () => {
       fetchGitInspect,
     };
 
+    const onCopyResume = vi.fn();
+    const onOpenEditor = vi.fn();
+
     render(
       <RadarView
         radar={buildSnapshot(session)}
         client={stubClient}
-        onCopyResume={vi.fn()}
-        onOpenEditor={vi.fn()}
+        onCopyResume={onCopyResume}
+        onOpenEditor={onOpenEditor}
         onSteerSession={onSteerSession}
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Quick prompt" }), "Continue");
     await user.click(screen.getByRole("button", { name: "Send prompt" }));
     expect(onSteerSession).toHaveBeenCalledWith(session, "Continue");
+
+    await user.click(screen.getByRole("button", { name: "Session actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Open in VS Code" }));
+    expect(onOpenEditor).toHaveBeenCalledWith(session.cwd);
 
     await user.click(screen.getByRole("tab", { name: "Working Tree Diff" }));
     expect(await screen.findByText(/func/)).toBeVisible();
     expect(fetchGitInspect).toHaveBeenCalledWith(session.cwd);
 
-    await user.click(screen.getByRole("button", { name: "Fleet Board" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Agent view mode" }), "fleet");
     expect(screen.getByRole("region", { name: "Agent fleet board" })).toBeVisible();
   });
 });

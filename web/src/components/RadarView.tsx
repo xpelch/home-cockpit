@@ -12,6 +12,7 @@ import type {
   Ticket,
   WorkingTreeInspection,
 } from "../domain/types";
+import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
 import { DiffViewer } from "./DiffViewer";
 import { FleetBoardView } from "./FleetBoardView";
 import { InlineMarkdown } from "./MarkdownPreview";
@@ -19,6 +20,37 @@ import { Tooltip } from "./Tooltip";
 
 export type RadarViewMode = "sessions" | "fleet";
 export type RadarStatusFilter = "all" | "waiting" | "active";
+type RadarScopeFilter = "workspace" | "all";
+type RadarHarnessFilter = "all" | "claude" | "codex" | "antigravity";
+
+function parseViewMode(value: string): RadarViewMode {
+  return value === "fleet" ? "fleet" : "sessions";
+}
+
+function parseScope(value: string): RadarScopeFilter {
+  return value === "all" ? "all" : "workspace";
+}
+
+function parseHarnessFilter(value: string): RadarHarnessFilter {
+  switch (value) {
+    case "claude":
+    case "codex":
+    case "antigravity":
+      return value;
+    default:
+      return "all";
+  }
+}
+
+function parseStatusFilter(value: string): RadarStatusFilter {
+  switch (value) {
+    case "waiting":
+    case "active":
+      return value;
+    default:
+      return "all";
+  }
+}
 
 const quickSteerPrompts: readonly string[] = [
   "Continue",
@@ -533,6 +565,38 @@ export function RadarSessionRow({
   const phaseBadge = activityPhaseBadge(session);
   const relativeAge = formatRelativeAge(session.lastActivityAt);
 
+  const canOpenTerminal = Boolean(
+    session.cwd && session.belongsToWorkspace && onOpenTerminal,
+  );
+  const hasWorkspaceEditor = Boolean(session.cwd && session.belongsToWorkspace);
+  const rowMenuItems: ActionMenuItem[] = [];
+  if (onInspectSession && canOpenTerminal) {
+    rowMenuItems.push({
+      id: "terminal",
+      label: "Resume in Terminal",
+      onSelect: () =>
+        onOpenTerminal?.({
+          path: session.cwd,
+          harness: session.harness,
+          sessionId: session.sessionId,
+        }),
+    });
+  }
+  if (onInspectSession || canOpenTerminal) {
+    rowMenuItems.push({
+      id: "copy",
+      label: "Copy resume",
+      onSelect: () => onCopyResume(session.resumeCommand),
+    });
+  }
+  if (hasWorkspaceEditor) {
+    rowMenuItems.push({
+      id: "vscode",
+      label: "Open in VS Code",
+      onSelect: () => onOpenEditor(session.cwd),
+    });
+  }
+
   return (
     <div className="ledger-row">
       <div className="ledger-row-main">
@@ -605,18 +669,17 @@ export function RadarSessionRow({
         {onInspectSession ? (
           <button
             type="button"
-            className="btn"
+            className="btn btn-primary"
             onClick={() => onInspectSession(session.sessionId)}
           >
             Inspect in Agents →
           </button>
-        ) : null}
-        {session.cwd && session.belongsToWorkspace && onOpenTerminal ? (
+        ) : canOpenTerminal ? (
           <button
             type="button"
             className="btn btn-primary"
             onClick={() =>
-              onOpenTerminal({
+              onOpenTerminal?.({
                 path: session.cwd,
                 harness: session.harness,
                 sessionId: session.sessionId,
@@ -625,23 +688,20 @@ export function RadarSessionRow({
           >
             Resume in Terminal
           </button>
-        ) : null}
-        <button
-          type="button"
-          className="btn"
-          onClick={() => onCopyResume(session.resumeCommand)}
-        >
-          Copy resume
-        </button>
-        {session.cwd && session.belongsToWorkspace ? (
+        ) : (
           <button
             type="button"
             className="btn"
-            onClick={() => onOpenEditor(session.cwd)}
+            onClick={() => onCopyResume(session.resumeCommand)}
           >
-            VS Code
+            Copy resume
           </button>
-        ) : null}
+        )}
+        <ActionMenu
+          compact
+          ariaLabel={`Actions for ${session.title}`}
+          items={rowMenuItems}
+        />
       </div>
     </div>
   );
@@ -673,10 +733,8 @@ export function RadarView({
   onSteerSession,
   onUpdateAutoCompact,
 }: RadarViewProps): ReactNode {
-  const [scope, setScope] = useState<"workspace" | "all">("workspace");
-  const [harnessFilter, setHarnessFilter] = useState<
-    "all" | "claude" | "codex" | "antigravity"
-  >("all");
+  const [scope, setScope] = useState<RadarScopeFilter>("workspace");
+  const [harnessFilter, setHarnessFilter] = useState<RadarHarnessFilter>("all");
   const [internalStatusFilter, setInternalStatusFilter] =
     useState<RadarStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -909,40 +967,27 @@ export function RadarView({
             </span>
           </div>
           <div className="filter-bar" style={{ margin: 0 }}>
-            <button
-              type="button"
-              aria-pressed={scope === "workspace"}
-              className={scope === "workspace" ? "btn btn-primary" : "btn"}
-              onClick={() => setScope("workspace")}
+            <select
+              aria-label="Session scope"
+              className="input-control select-control-compact"
+              value={scope}
+              onChange={(event) => {
+                setScope(parseScope(event.target.value));
+                setVisibleLimit(initialSessionLimit);
+              }}
             >
-              This workspace ({workspaceCount})
-            </button>
-            <button
-              type="button"
-              aria-pressed={scope === "all"}
-              className={scope === "all" ? "btn btn-primary" : "btn"}
-              onClick={() => setScope("all")}
+              <option value="workspace">This workspace ({workspaceCount})</option>
+              <option value="all">All machine sessions ({radar.sessions.length})</option>
+            </select>
+            <select
+              aria-label="Agent view mode"
+              className="input-control select-control-compact"
+              value={viewMode}
+              onChange={(event) => setViewMode(parseViewMode(event.target.value))}
             >
-              All ({radar.sessions.length})
-            </button>
-            <div className="segmented-group" role="group" aria-label="Agent view mode">
-              <button
-                type="button"
-                className="btn"
-                aria-pressed={false}
-                onClick={() => setViewMode("sessions")}
-              >
-                Sessions
-              </button>
-              <button
-                type="button"
-                className="btn btn-choice-active"
-                aria-pressed
-                onClick={() => setViewMode("fleet")}
-              >
-                Fleet Board
-              </button>
-            </div>
+              <option value="sessions">View: Sessions</option>
+              <option value="fleet">View: Fleet Board</option>
+            </select>
           </div>
         </div>
 
@@ -971,24 +1016,15 @@ export function RadarView({
             <h2 id="radar-heading" className="master-pane-title">
               Agents (last 24h)
             </h2>
-            <div className="segmented-group" role="group" aria-label="Agent view mode">
-              <button
-                type="button"
-                className="btn btn-choice-active"
-                aria-pressed
-                onClick={() => setViewMode("sessions")}
-              >
-                Sessions
-              </button>
-              <button
-                type="button"
-                className="btn"
-                aria-pressed={false}
-                onClick={() => setViewMode("fleet")}
-              >
-                Fleet Board
-              </button>
-            </div>
+            <select
+              aria-label="Agent view mode"
+              className="input-control select-control-compact"
+              value={viewMode}
+              onChange={(event) => setViewMode(parseViewMode(event.target.value))}
+            >
+              <option value="sessions">Sessions</option>
+              <option value="fleet">Fleet Board</option>
+            </select>
           </div>
 
           <div className="ledger-row-note" style={{ margin: "2px 0 6px", display: "flex", alignItems: "center", gap: "8px" }}>
@@ -1001,104 +1037,61 @@ export function RadarView({
             <span>{filteredSessions.length} shown · {radar.sessions.length} on machine</span>
           </div>
 
-          <div className="filter-bar">
-            <button
-              type="button"
-              aria-pressed={scope === "workspace"}
-              className={scope === "workspace" ? "btn btn-primary" : "btn"}
-              onClick={() => {
-                setScope("workspace");
-                setVisibleLimit(initialSessionLimit);
-              }}
-            >
-              This workspace ({workspaceCount})
-            </button>
-            <button
-              type="button"
-              aria-pressed={scope === "all"}
-              className={scope === "all" ? "btn btn-primary" : "btn"}
-              onClick={() => {
-                setScope("all");
-                setVisibleLimit(initialSessionLimit);
-              }}
-            >
-              All machine sessions ({radar.sessions.length})
-            </button>
-          </div>
+          <input
+            type="search"
+            data-cockpit-search="true"
+            aria-label="Filter sessions"
+            className="input-control"
+            placeholder="Filter repo, title, id..."
+            value={searchQuery}
+            onChange={(event) => {
+              setSearchQuery(event.target.value);
+              setVisibleLimit(initialSessionLimit);
+            }}
+          />
 
-          <div className="filter-bar">
-            <input
-              type="search"
-              data-cockpit-search="true"
-              aria-label="Filter sessions"
-              className="input-control"
-              style={{ flex: "1 1 140px", minWidth: 0 }}
-              placeholder="Filter repo, title, id..."
-              value={searchQuery}
+          <div className="compact-select-grid">
+            <select
+              aria-label="Session scope"
+              className="input-control select-control-compact compact-select-span-2"
+              value={scope}
               onChange={(event) => {
-                setSearchQuery(event.target.value);
+                setScope(parseScope(event.target.value));
                 setVisibleLimit(initialSessionLimit);
               }}
-            />
-            <button
-              type="button"
-              aria-pressed={harnessFilter === "all"}
-              className={harnessFilter === "all" ? "btn btn-choice-active" : "btn"}
-              onClick={() => setHarnessFilter("all")}
             >
-              All
-            </button>
-            <button
-              type="button"
-              aria-pressed={harnessFilter === "claude"}
-              className={harnessFilter === "claude" ? "btn btn-choice-active" : "btn"}
-              onClick={() => setHarnessFilter("claude")}
-            >
-              Claude
-            </button>
-            <button
-              type="button"
-              aria-pressed={harnessFilter === "codex"}
-              className={harnessFilter === "codex" ? "btn btn-choice-active" : "btn"}
-              onClick={() => setHarnessFilter("codex")}
-            >
-              Codex
-            </button>
-            <button
-              type="button"
-              aria-pressed={harnessFilter === "antigravity"}
-              className={harnessFilter === "antigravity" ? "btn btn-choice-active" : "btn"}
-              onClick={() => setHarnessFilter("antigravity")}
-            >
-              Antigravity
-            </button>
-          </div>
+              <option value="workspace">This workspace ({workspaceCount})</option>
+              <option value="all">All machine sessions ({radar.sessions.length})</option>
+            </select>
 
-          <div className="filter-bar">
-            <button
-              type="button"
-              aria-pressed={statusFilter === "all"}
-              className={statusFilter === "all" ? "btn btn-choice-active" : "btn"}
-              onClick={() => setStatusFilter("all")}
+            <select
+              aria-label="Harness filter"
+              className="input-control select-control-compact"
+              value={harnessFilter}
+              onChange={(event) => {
+                setHarnessFilter(parseHarnessFilter(event.target.value));
+                setVisibleLimit(initialSessionLimit);
+              }}
             >
-              All phases
-            </button>
-            <button
-              type="button"
-              aria-pressed={statusFilter === "waiting"}
-              className={statusFilter === "waiting" ? "btn btn-choice-active" : "btn"}
-              onClick={() => setStatusFilter("waiting")}
+              <option value="all">All harnesses</option>
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+              <option value="antigravity">Antigravity</option>
+            </select>
+
+            <select
+              aria-label="Phase filter"
+              className="input-control select-control-compact"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(parseStatusFilter(event.target.value));
+                setVisibleLimit(initialSessionLimit);
+              }}
             >
-              Waiting ({waitingCount})
-            </button>
-            <button
-              type="button"
-              aria-pressed={statusFilter === "active"}
-              className={statusFilter === "active" ? "btn btn-choice-active" : "btn"}
-              onClick={() => setStatusFilter("active")}
-            >
-              Running / Active ({activePhaseCount})
-            </button>
+              <option value="all">All phases</option>
+              <option value="waiting">Waiting ({waitingCount})</option>
+              <option value="active">Running / Active ({activePhaseCount})</option>
+            </select>
           </div>
         </div>
 
@@ -1208,15 +1201,6 @@ export function RadarView({
                 </div>
 
                 <div className="ledger-row-actions">
-                  {matchedTicket && onOpenTicket ? (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => onOpenTicket(matchedTicket.key)}
-                    >
-                      Open Ticket ({matchedTicket.key}) →
-                    </button>
-                  ) : null}
                   {activeSession.cwd && activeSession.belongsToWorkspace && onOpenTerminal ? (
                     <button
                       type="button"
@@ -1233,27 +1217,48 @@ export function RadarView({
                     >
                       {isActiveDesktopApp ? "Open Terminal" : "Resume in Terminal"}
                     </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className={
-                      activeSession.cwd && activeSession.belongsToWorkspace && onOpenTerminal
-                        ? "btn"
-                        : "btn btn-primary"
-                    }
-                    onClick={() => onCopyResume(activeSession.resumeCommand)}
-                  >
-                    {isActiveDesktopApp ? "Copy link" : "Copy resume"}
-                  </button>
-                  {activeSession.cwd && activeSession.belongsToWorkspace ? (
+                  ) : (
                     <button
                       type="button"
-                      className="btn"
-                      onClick={() => onOpenEditor(activeSession.cwd)}
+                      className="btn btn-primary"
+                      onClick={() => onCopyResume(activeSession.resumeCommand)}
                     >
-                      VS Code
+                      {isActiveDesktopApp ? "Copy link" : "Copy resume"}
                     </button>
-                  ) : null}
+                  )}
+                  <ActionMenu
+                    label="Actions"
+                    ariaLabel="Session actions"
+                    items={[
+                      ...(activeSession.cwd && activeSession.belongsToWorkspace
+                        ? [
+                            {
+                              id: "vscode",
+                              label: "Open in VS Code",
+                              onSelect: () => onOpenEditor(activeSession.cwd),
+                            },
+                          ]
+                        : []),
+                      ...(activeSession.cwd && activeSession.belongsToWorkspace && onOpenTerminal
+                        ? [
+                            {
+                              id: "copy-resume",
+                              label: isActiveDesktopApp ? "Copy link" : "Copy resume",
+                              onSelect: () => onCopyResume(activeSession.resumeCommand),
+                            },
+                          ]
+                        : []),
+                      ...(matchedTicket && onOpenTicket
+                        ? [
+                            {
+                              id: "open-ticket",
+                              label: `Open Ticket (${matchedTicket.key})`,
+                              onSelect: () => onOpenTicket(matchedTicket.key),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -1315,18 +1320,6 @@ export function RadarView({
 
             {onSteerSession || onCopyText ? (
               <div className="steer-card" aria-label="Steer agent session">
-                <div className="steer-chips">
-                  {quickSteerPrompts.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      className="btn steer-chip"
-                      onClick={() => setSteerPrompt(preset)}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
                 <form
                   className="steer-form"
                   onSubmit={(event) => {
@@ -1349,6 +1342,24 @@ export function RadarView({
                     }
                   }}
                 >
+                  <select
+                    aria-label="Quick prompt"
+                    className="input-control steer-preset-select"
+                    value=""
+                    disabled={isSteering}
+                    onChange={(event) => {
+                      if (event.target.value !== "") {
+                        setSteerPrompt(event.target.value);
+                      }
+                    }}
+                  >
+                    <option value="">Quick prompt...</option>
+                    {quickSteerPrompts.map((preset) => (
+                      <option key={preset} value={preset}>
+                        {preset}
+                      </option>
+                    ))}
+                  </select>
                   <input
                     type="text"
                     aria-label="Follow-up prompt"
@@ -1440,37 +1451,32 @@ export function RadarView({
                         <span className="ledger-row-note" style={{ margin: 0 }}>
                           {inspectState.data.files.length} changed file(s)
                         </span>
-                        {selectedDiffFile ? (
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => {
-                              setSelectedDiffFile(null);
-                              setFileDiffState(null);
+                        {inspectState.data.files.length > 0 ? (
+                          <select
+                            aria-label="Changed file"
+                            className="input-control select-control-compact"
+                            value={selectedDiffFile ?? ""}
+                            onChange={(event) => {
+                              const nextFile = event.target.value;
+                              if (nextFile === "") {
+                                setSelectedDiffFile(null);
+                                setFileDiffState(null);
+                              } else {
+                                loadSingleFileDiff(nextFile);
+                              }
                             }}
                           >
-                            All files diff
-                          </button>
+                            <option value="">
+                              All files diff ({inspectState.data.files.length})
+                            </option>
+                            {inspectState.data.files.map((fileItem) => (
+                              <option key={fileItem.path} value={fileItem.path}>
+                                {fileItem.worktreeStatus || fileItem.indexStatus} · {fileItem.path}
+                              </option>
+                            ))}
+                          </select>
                         ) : null}
                       </div>
-                      {inspectState.data.files.length > 0 ? (
-                        <div className="agent-diff-files">
-                          {inspectState.data.files.map((fileItem) => (
-                            <button
-                              key={fileItem.path}
-                              type="button"
-                              className={
-                                selectedDiffFile === fileItem.path
-                                  ? "btn btn-choice-active"
-                                  : "btn"
-                              }
-                              onClick={() => loadSingleFileDiff(fileItem.path)}
-                            >
-                              {fileItem.worktreeStatus || fileItem.indexStatus} · {fileItem.path}
-                            </button>
-                          ))}
-                        </div>
-                      ) : null}
                       {selectedDiffFile && fileDiffState ? (
                         fileDiffState.status === "loading" ? (
                           <p className="ledger-row-note">Loading {selectedDiffFile}...</p>

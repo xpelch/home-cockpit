@@ -111,7 +111,7 @@ describe("TelemetryView", () => {
     expect(screen.getByText("84%")).toBeVisible();
     expect(screen.getByRole("img", { name: "Daily estimated spend bar chart" })).toBeVisible();
 
-    await user.click(screen.getByRole("button", { name: "30d" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Time window" }), "30");
     expect(onChangeDays).toHaveBeenCalledWith(30);
 
     await user.click(screen.getByRole("button", { name: "Architecture refactor" }));

@@ -536,7 +536,10 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: /Auto-compact: 40% \(400k\)/i })).toBeVisible();
     expect(screen.queryByText(/work-home-repo · 01a1faac/)).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /All machine sessions/i }));
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Session scope" }),
+      "all",
+    );
     expect(await screen.findByText(/work-home-repo · 01a1faac/)).toBeVisible();
 
     await user.selectOptions(
@@ -704,7 +707,7 @@ describe("App", () => {
     expect(await screen.findByText("$4.50")).toBeVisible();
 
     await user.click(screen.getByRole("button", { name: /1 waiting on you/i }));
-    expect(await screen.findByRole("button", { name: /Waiting \(1\)/i })).toBeVisible();
+    expect(await screen.findByRole("combobox", { name: "Phase filter" })).toHaveValue("waiting");
     await user.click(screen.getByRole("button", { name: /gen3-engine ↗/i }));
     expect(screen.getByRole("tab", { name: /^Repos & Worktrees/i })).toHaveAttribute(
       "aria-selected",
