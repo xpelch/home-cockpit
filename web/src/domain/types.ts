@@ -98,10 +98,13 @@ export interface DecisionGroup {
 
 export type ActivityPhase = "running-tool" | "waiting-input" | "thinking" | "idle";
 
+export type PermissionMode = "auto" | "bypass" | "acceptEdits" | "plan" | "default";
+
 export interface OpenTerminalInput {
   readonly path: string;
   readonly harness?: "claude" | "codex" | "antigravity";
   readonly sessionId?: string;
+  readonly permissionMode?: PermissionMode;
 }
 
 export interface SpawnLaneInput {
@@ -109,6 +112,7 @@ export interface SpawnLaneInput {
   readonly ticketKey: string;
   readonly branch?: string;
   readonly harness?: "claude" | "codex" | "antigravity" | "";
+  readonly permissionMode?: PermissionMode;
   readonly prompt?: string;
   readonly createWorktree: boolean;
   readonly launchTerminal: boolean;
@@ -133,6 +137,7 @@ export interface SteerSessionInput {
   readonly sessionId: string;
   readonly path?: string;
   readonly prompt: string;
+  readonly permissionMode?: PermissionMode;
 }
 
 export interface SteerSessionResult {

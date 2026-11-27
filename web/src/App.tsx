@@ -27,6 +27,7 @@ import type {
   AsyncState,
   Handoff,
   OpenTerminalInput,
+  PermissionMode,
   RadarSnapshot,
   SaveDecisionInput,
   Snapshot,
@@ -661,7 +662,11 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   );
 
   const handleSteerSession = useCallback(
-    async (session: AgentSession, prompt: string): Promise<void> => {
+    async (
+      session: AgentSession,
+      prompt: string,
+      permissionMode?: PermissionMode,
+    ): Promise<void> => {
       setSteeringSessionId(session.sessionId);
       try {
         await client.steerSession({
@@ -670,6 +675,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           sessionId: session.sessionId,
           path: session.cwd || undefined,
           prompt,
+          permissionMode,
         });
         await loadRadar();
         showToast(`Sent prompt to ${session.harness} session ${session.shortId}`);
@@ -708,7 +714,11 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   );
 
   const handleBatchSteerSessions = useCallback(
-    async (sessions: readonly AgentSession[], prompt: string): Promise<void> => {
+    async (
+      sessions: readonly AgentSession[],
+      prompt: string,
+      permissionMode?: PermissionMode,
+    ): Promise<void> => {
       let okCount = 0;
       for (const session of sessions) {
         try {
@@ -718,6 +728,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
             sessionId: session.sessionId,
             path: session.cwd || undefined,
             prompt,
+            permissionMode,
           });
           okCount++;
         } catch {

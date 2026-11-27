@@ -21,6 +21,7 @@ func BuildTerminalCommand(
 	resolvedDir string,
 	harness string,
 	sessionID string,
+	permissionMode string,
 	hasWindowsTerminal bool,
 ) (string, []string, error) {
 	trimmedDir := strings.TrimSpace(resolvedDir)
@@ -36,15 +37,37 @@ func BuildTerminalCommand(
 		if !validSessionIDPattern.MatchString(trimmedSessionID) {
 			return "", nil, fmt.Errorf("invalid sessionId format")
 		}
+		normalizedMode, err := NormalizePermissionMode(permissionMode, PermissionDefault)
+		if err != nil {
+			return "", nil, err
+		}
+		switch trimmedHarness {
+		case "claude", "codex", "antigravity":
+		default:
+			return "", nil, fmt.Errorf("unsupported harness %q", trimmedHarness)
+		}
+		permArgs, err := interactivePermissionArgs(trimmedHarness, normalizedMode)
+		if err != nil {
+			return "", nil, err
+		}
+		joinedPerm := strings.Join(permArgs, " ")
 		switch trimmedHarness {
 		case "claude":
 			resumeCommand = "claude --resume " + trimmedSessionID
+			if joinedPerm != "" {
+				resumeCommand += " " + joinedPerm
+			}
 		case "codex":
-			resumeCommand = "codex resume " + trimmedSessionID
+			if joinedPerm != "" {
+				resumeCommand = "codex resume " + joinedPerm + " " + trimmedSessionID
+			} else {
+				resumeCommand = "codex resume " + trimmedSessionID
+			}
 		case "antigravity":
 			resumeCommand = "agy --resume " + trimmedSessionID
-		default:
-			return "", nil, fmt.Errorf("unsupported harness %q", trimmedHarness)
+			if joinedPerm != "" {
+				resumeCommand += " " + joinedPerm
+			}
 		}
 	}
 
@@ -87,11 +110,12 @@ func OpenInTerminal(
 	resolvedPath string,
 	harness string,
 	sessionID string,
+	permissionMode string,
 ) error {
 	targetDir := resolveTerminalDir(resolvedPath)
 	hasWindowsTerminal := detectWindowsTerminal()
 
-	executable, args, err := BuildTerminalCommand(runtime.GOOS, targetDir, harness, sessionID, hasWindowsTerminal)
+	executable, args, err := BuildTerminalCommand(runtime.GOOS, targetDir, harness, sessionID, permissionMode, hasWindowsTerminal)
 	if err != nil {
 		return err
 	}
@@ -106,6 +130,7 @@ func BuildLaneTerminalCommand(
 	harness string,
 	ticketKey string,
 	stateFilePath string,
+	permissionMode string,
 	hasWindowsTerminal bool,
 ) (string, []string, error) {
 	trimmedDir := strings.TrimSpace(resolvedDir)
@@ -115,10 +140,18 @@ func BuildLaneTerminalCommand(
 
 	trimmedHarness := strings.TrimSpace(harness)
 	if trimmedHarness == "" {
-		return BuildTerminalCommand(goos, trimmedDir, "", "", hasWindowsTerminal)
+		return BuildTerminalCommand(goos, trimmedDir, "", "", "", hasWindowsTerminal)
 	}
 	if trimmedHarness != "claude" && trimmedHarness != "codex" && trimmedHarness != "antigravity" {
 		return "", nil, fmt.Errorf("unsupported harness %q", trimmedHarness)
+	}
+	normalizedMode, err := NormalizePermissionMode(permissionMode, PermissionDefault)
+	if err != nil {
+		return "", nil, err
+	}
+	permArgs, err := interactivePermissionArgs(trimmedHarness, normalizedMode)
+	if err != nil {
+		return "", nil, err
 	}
 
 	cleanStateFile := sanitizeSingleLine(stateFilePath)
@@ -129,14 +162,17 @@ func BuildLaneTerminalCommand(
 	if trimmedHarness == "antigravity" {
 		cliCommand = "agy"
 	}
+	cliTokens := []string{cliCommand}
+	cliTokens = append(cliTokens, permArgs...)
+	if trimmedHarness == "antigravity" {
+		cliTokens = append(cliTokens, "-i")
+	}
+	cliPrefix := strings.Join(cliTokens, " ")
 
 	switch goos {
 	case "windows":
 		psEscaped := strings.ReplaceAll(instruction, `'`, `''`)
-		psCommand := fmt.Sprintf("& %s '%s'", cliCommand, psEscaped)
-		if trimmedHarness == "antigravity" {
-			psCommand = fmt.Sprintf("& agy -i '%s'", psEscaped)
-		}
+		psCommand := fmt.Sprintf("& %s '%s'", cliPrefix, psEscaped)
 		if hasWindowsTerminal {
 			return "wt.exe", []string{"-d", trimmedDir, "powershell", "-NoExit", "-Command", psCommand}, nil
 		}
@@ -145,10 +181,7 @@ func BuildLaneTerminalCommand(
 	case "darwin":
 		escapedDir := strings.ReplaceAll(trimmedDir, `'`, `'\''`)
 		escapedInstruction := strings.ReplaceAll(instruction, `'`, `'\''`)
-		shellLaunch := fmt.Sprintf("%s '%s'", cliCommand, escapedInstruction)
-		if trimmedHarness == "antigravity" {
-			shellLaunch = fmt.Sprintf("agy -i '%s'", escapedInstruction)
-		}
+		shellLaunch := fmt.Sprintf("%s '%s'", cliPrefix, escapedInstruction)
 		script := fmt.Sprintf(
 			`tell application "Terminal" to do script "cd '%s' && %s"`,
 			escapedDir,
@@ -157,10 +190,10 @@ func BuildLaneTerminalCommand(
 		return "osascript", []string{"-e", script}, nil
 
 	default:
-		if trimmedHarness == "antigravity" {
-			return "x-terminal-emulator", []string{"--working-directory", trimmedDir, "-e", "agy", "-i", instruction}, nil
-		}
-		return "x-terminal-emulator", []string{"--working-directory", trimmedDir, "-e", cliCommand, instruction}, nil
+		linuxArgs := []string{"--working-directory", trimmedDir, "-e"}
+		linuxArgs = append(linuxArgs, cliTokens...)
+		linuxArgs = append(linuxArgs, instruction)
+		return "x-terminal-emulator", linuxArgs, nil
 	}
 }
 
@@ -172,11 +205,12 @@ func OpenLaneInTerminal(
 	harness string,
 	ticketKey string,
 	stateFilePath string,
+	permissionMode string,
 ) error {
 	targetDir := resolveTerminalDir(resolvedDir)
 	hasWindowsTerminal := detectWindowsTerminal()
 
-	executable, args, err := BuildLaneTerminalCommand(runtime.GOOS, targetDir, harness, ticketKey, stateFilePath, hasWindowsTerminal)
+	executable, args, err := BuildLaneTerminalCommand(runtime.GOOS, targetDir, harness, ticketKey, stateFilePath, permissionMode, hasWindowsTerminal)
 	if err != nil {
 		return err
 	}

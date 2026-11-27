@@ -66,4 +66,35 @@ describe("analyzeSessionHealth", () => {
 
     expect(analyzeSessionHealth(buildSession({ activityPhase: "waiting-input" }), null, nowMs)).toBeNull();
   });
+
+  it("detects non-interactive permission/approval refusals from snippet or latest timeline turn", () => {
+    const nowMs = Date.parse("2026-11-27T12:15:00.000Z");
+    const frSnippet = buildSession({
+      lastSnippet:
+        "Je n'ai pas pu merger : cette session tourne maintenant en mode non interactif, et même un gh pr view en lecture seule exige une approb...",
+    });
+    const frWarning = analyzeSessionHealth(frSnippet, null, nowMs);
+    expect(frWarning?.kind).toBe("permission-blocked");
+    expect(frWarning?.label).toBe("Permission blocked");
+
+    const timelineBlocked: SessionTimeline = {
+      harness: "claude",
+      sessionId: "sess-1",
+      events: [
+        {
+          kind: "assistant",
+          at: "2026-11-27T12:14:00Z",
+          summary: "Tool call blocked because --permission-prompts requires human approval.",
+        },
+      ],
+    };
+    expect(analyzeSessionHealth(buildSession(), timelineBlocked, nowMs)?.kind).toBe(
+      "permission-blocked",
+    );
+
+    const normalSession = buildSession({
+      lastSnippet: "All tests pass and ready for review.",
+    });
+    expect(analyzeSessionHealth(normalSession, null, nowMs)).toBeNull();
+  });
 });

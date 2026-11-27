@@ -40,6 +40,7 @@ describe("NewLaneModal", () => {
 
     expect(screen.getByLabelText("Ticket key")).toHaveValue("demo-99");
     await user.selectOptions(screen.getByRole("combobox", { name: "Lane template" }), "review");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Permission mode" }), "bypass");
 
     await user.click(screen.getByRole("button", { name: "Spawn Lane" }));
     expect(onSubmit).toHaveBeenCalledWith(
@@ -47,6 +48,7 @@ describe("NewLaneModal", () => {
         repoName: "demo",
         ticketKey: "demo-99",
         harness: "codex",
+        permissionMode: "bypass",
         createWorktree: false,
         prompt: expect.stringContaining("Review all changes"),
       }),

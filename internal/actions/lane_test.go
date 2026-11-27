@@ -228,6 +228,10 @@ func TestSpawnLane_ValidationAndConflicts(t *testing.T) {
 			input: SpawnLaneInput{HomeRoot: homeRoot, Repo: validRepo, TicketKey: "demo-1", Harness: "powershell"},
 		},
 		{
+			name:  "rejects unsupported permission mode",
+			input: SpawnLaneInput{HomeRoot: homeRoot, Repo: validRepo, TicketKey: "demo-1", Harness: "claude", PermissionMode: "invalid-mode"},
+		},
+		{
 			name:  "rejects missing repo",
 			input: SpawnLaneInput{HomeRoot: homeRoot, Repo: workspace.RepoMapping{Name: "missing", ResolvedPath: filepath.Join(base, "nope")}, TicketKey: "demo-1"},
 		},

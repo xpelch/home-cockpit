@@ -1,12 +1,14 @@
 import type { AgentSession, SessionTimeline } from "./types";
 
 export interface SessionHealthWarning {
-  readonly kind: "looping" | "stuck";
+  readonly kind: "looping" | "stuck" | "permission-blocked";
   readonly label: string;
   readonly detail: string;
 }
 
 const stuckThresholdMs = 10 * 60 * 1000;
+const permissionBlockedPattern =
+  /non-?interacti(?:ve|f)|exige une approb|requires? (?:human )?approval|permission(?:s)? denied|without approval|waiting for approval|refus[ée].*permission/i;
 
 export function analyzeSessionHealth(
   session: AgentSession,
@@ -14,6 +16,23 @@ export function analyzeSessionHealth(
   nowMs: number,
 ): SessionHealthWarning | null {
   const events = timeline?.events ?? [];
+  const latestTurnText = events.find(
+    (entry) => entry.kind === "assistant" || entry.kind === "error",
+  );
+  const blockedCandidates = [
+    session.lastSnippet ?? "",
+    latestTurnText?.summary ?? "",
+    latestTurnText?.detail ?? "",
+  ];
+  if (blockedCandidates.some((text) => text !== "" && permissionBlockedPattern.test(text))) {
+    return {
+      kind: "permission-blocked",
+      label: "Permission blocked",
+      detail:
+        "Last turn hit a non-interactive permission block — steer with Auto or Bypass, or Resume in Terminal.",
+    };
+  }
+
   if (events.length >= 2 && events[0]?.kind === "error" && events[1]?.kind === "error") {
     return {
       kind: "looping",

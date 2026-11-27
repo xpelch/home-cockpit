@@ -27,6 +27,7 @@ type SpawnLaneInput struct {
 	Branch         string
 	BaseBranch     string
 	Harness        string
+	PermissionMode string
 	Prompt         string
 	CreateWorktree bool
 	LaunchTerminal bool
@@ -64,6 +65,10 @@ func SpawnLane(
 	harness := strings.TrimSpace(input.Harness)
 	if harness != "" && harness != "claude" && harness != "codex" && harness != "antigravity" {
 		return SpawnLaneResult{}, fmt.Errorf("unsupported harness %q", harness)
+	}
+	permissionMode, err := NormalizePermissionMode(input.PermissionMode, PermissionDefault)
+	if err != nil {
+		return SpawnLaneResult{}, err
 	}
 
 	repoInfo, statErr := os.Stat(input.Repo.ResolvedPath)
@@ -118,7 +123,7 @@ func SpawnLane(
 
 	terminalLaunched := false
 	if input.LaunchTerminal {
-		if err := OpenLaneInTerminal(ctx, runner, targetDir, harness, ticketKey, stateFileAbs); err != nil {
+		if err := OpenLaneInTerminal(ctx, runner, targetDir, harness, ticketKey, stateFileAbs, permissionMode); err != nil {
 			return SpawnLaneResult{}, err
 		}
 		terminalLaunched = true

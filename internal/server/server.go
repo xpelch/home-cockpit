@@ -112,9 +112,10 @@ type openEditorRequest struct {
 }
 
 type openTerminalRequest struct {
-	Path      string `json:"path"`
-	Harness   string `json:"harness,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
+	Path           string `json:"path"`
+	Harness        string `json:"harness,omitempty"`
+	SessionID      string `json:"sessionId,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
 type gitFetchRequest struct {
@@ -127,6 +128,7 @@ type spawnLaneRequest struct {
 	Branch         string `json:"branch,omitempty"`
 	BaseBranch     string `json:"baseBranch,omitempty"`
 	Harness        string `json:"harness,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 	Prompt         string `json:"prompt,omitempty"`
 	CreateWorktree *bool  `json:"createWorktree,omitempty"`
 	LaunchTerminal *bool  `json:"launchTerminal,omitempty"`
@@ -154,11 +156,12 @@ type compactSessionRequest struct {
 }
 
 type steerSessionRequest struct {
-	Harness   string `json:"harness"`
-	Surface   string `json:"surface,omitempty"`
-	SessionID string `json:"sessionId"`
-	Path      string `json:"path,omitempty"`
-	Prompt    string `json:"prompt"`
+	Harness        string `json:"harness"`
+	Surface        string `json:"surface,omitempty"`
+	SessionID      string `json:"sessionId"`
+	Path           string `json:"path,omitempty"`
+	Prompt         string `json:"prompt"`
+	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
 type autoCompactRequest struct {
@@ -1111,7 +1114,7 @@ func (srv *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := actions.OpenInTerminal(r.Context(), srv.runner, resolved, payload.Harness, payload.SessionID); err != nil {
+	if err := actions.OpenInTerminal(r.Context(), srv.runner, resolved, payload.Harness, payload.SessionID, payload.PermissionMode); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1210,7 +1213,7 @@ func (srv *Server) handleSteerSession(w http.ResponseWriter, r *http.Request) {
 		workingDir = resolved
 	}
 
-	output, err := actions.SteerSession(r.Context(), srv.runner, payload.Harness, payload.SessionID, workingDir, payload.Prompt)
+	output, err := actions.SteerSession(r.Context(), srv.runner, payload.Harness, payload.SessionID, workingDir, payload.Prompt, payload.PermissionMode)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1364,6 +1367,7 @@ func (srv *Server) handleSpawnLane(w http.ResponseWriter, r *http.Request) {
 		Branch:         payload.Branch,
 		BaseBranch:     baseBranch,
 		Harness:        payload.Harness,
+		PermissionMode: payload.PermissionMode,
 		Prompt:         payload.Prompt,
 		CreateWorktree: createWorktree,
 		LaunchTerminal: launchTerminal,

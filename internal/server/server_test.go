@@ -855,8 +855,37 @@ func TestServer_SteerSession(t *testing.T) {
 	if okRec.Code != http.StatusOK || runner.lastCompactExe != "codex" {
 		t.Fatalf("expected 200 codex steer, got status=%d exe=%q body=%s", okRec.Code, runner.lastCompactExe, okRec.Body.String())
 	}
-	if strings.Join(runner.lastCompactArgs, "|") != "exec|resume|01a1faac-9999|Run tests" {
+	if strings.Join(runner.lastCompactArgs, "|") != `exec|resume|-c|approval_policy="never"|01a1faac-9999|Run tests` {
 		t.Fatalf("unexpected codex steer args: %v", runner.lastCompactArgs)
+	}
+
+	bypassRec := httptest.NewRecorder()
+	srv.ServeHTTP(
+		bypassRec,
+		authedPost(
+			"/api/actions/steer-session",
+			`{"harness":"claude","sessionId":"abc-123","path":"`+filepath.ToSlash(demoPath)+`","prompt":"Merge PR","permissionMode":"bypass"}`,
+			"test-session-token",
+		),
+	)
+	if bypassRec.Code != http.StatusOK || runner.lastCompactExe != "claude" {
+		t.Fatalf("expected 200 claude bypass steer, got status=%d exe=%q body=%s", bypassRec.Code, runner.lastCompactExe, bypassRec.Body.String())
+	}
+	if strings.Join(runner.lastCompactArgs, "|") != "--resume|abc-123|--permission-mode|bypassPermissions|-p|Merge PR" {
+		t.Fatalf("unexpected claude bypass steer args: %v", runner.lastCompactArgs)
+	}
+
+	badModeRec := httptest.NewRecorder()
+	srv.ServeHTTP(
+		badModeRec,
+		authedPost(
+			"/api/actions/steer-session",
+			`{"harness":"claude","sessionId":"abc-123","path":"`+filepath.ToSlash(demoPath)+`","prompt":"Continue","permissionMode":"unknown"}`,
+			"test-session-token",
+		),
+	)
+	if badModeRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 invalid permissionMode, got %d (%s)", badModeRec.Code, badModeRec.Body.String())
 	}
 }
 

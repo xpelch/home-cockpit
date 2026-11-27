@@ -3,10 +3,14 @@ import type { CockpitClient } from "../api/client";
 import { analyzeSessionHealth } from "../domain/sessionHealth";
 import { findTicketForSession } from "../domain/sessionLink";
 import {
+  permissionModeOptions,
+  parsePermissionMode,
   readSessionPrefs,
+  readSteerPermissionMode,
   toggleMutedSession,
   togglePinnedSession,
   writeSessionPrefs,
+  writeSteerPermissionMode,
   type SessionPreferences,
 } from "../domain/sessionPrefs";
 import type {
@@ -14,6 +18,7 @@ import type {
   AsyncState,
   FileDiffPreview,
   OpenTerminalInput,
+  PermissionMode,
   RadarSnapshot,
   RepoStatus,
   SessionTimeline,
@@ -116,11 +121,16 @@ interface RadarViewProps {
   readonly onOpenTicket?: (ticketKey: string) => void;
   readonly onOpenRepoPath?: (targetPath: string) => void;
   readonly onCompactSession?: (session: AgentSession) => void;
-  readonly onSteerSession?: (session: AgentSession, prompt: string) => Promise<void> | void;
+  readonly onSteerSession?: (
+    session: AgentSession,
+    prompt: string,
+    permissionMode?: PermissionMode,
+  ) => Promise<void> | void;
   readonly onBatchCompactSessions?: (sessions: readonly AgentSession[]) => Promise<void> | void;
   readonly onBatchSteerSessions?: (
     sessions: readonly AgentSession[],
     prompt: string,
+    permissionMode?: PermissionMode,
   ) => Promise<void> | void;
   readonly onUpdateAutoCompact?: (session: AgentSession, percent: number) => void;
 }
@@ -802,12 +812,20 @@ export function RadarView({
     () => new Set(),
   );
   const [steerPrompt, setSteerPrompt] = useState<string>("");
+  const [steerPermissionMode, setSteerPermissionMode] = useState<PermissionMode>(() =>
+    readSteerPermissionMode(),
+  );
   const [sessionPrefs, setSessionPrefs] = useState<SessionPreferences>(() => readSessionPrefs());
   const [selectedFleetIds, setSelectedFleetIds] = useState<ReadonlySet<string>>(() => new Set());
   const [showBroadcastBar, setShowBroadcastBar] = useState<boolean>(false);
   const [broadcastPrompt, setBroadcastPrompt] = useState<string>("");
   const [isBatchBusy, setIsBatchBusy] = useState<boolean>(false);
   const steerInputRef = useRef<HTMLInputElement | null>(null);
+
+  const updateSteerPermissionMode = (nextMode: PermissionMode): void => {
+    setSteerPermissionMode(nextMode);
+    writeSteerPermissionMode(nextMode);
+  };
 
   const updateSessionPrefs = (nextPrefs: SessionPreferences): void => {
     setSessionPrefs(nextPrefs);
@@ -1193,8 +1211,12 @@ export function RadarView({
               }
               setIsBatchBusy(true);
               const runner = onBatchSteerSessions
-                ? Promise.resolve(onBatchSteerSessions(broadcastTargets, trimmed))
-                : Promise.all(broadcastTargets.map((session) => onSteerSession?.(session, trimmed)));
+                ? Promise.resolve(onBatchSteerSessions(broadcastTargets, trimmed, steerPermissionMode))
+                : Promise.all(
+                    broadcastTargets.map((session) =>
+                      onSteerSession?.(session, trimmed, steerPermissionMode),
+                    ),
+                  );
               void runner.finally(() => {
                 setIsBatchBusy(false);
                 setBroadcastPrompt("");
@@ -1217,6 +1239,25 @@ export function RadarView({
               {quickSteerPrompts.map((preset) => (
                 <option key={preset} value={preset}>
                   {preset}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Broadcast permission mode"
+              className={
+                steerPermissionMode === "bypass"
+                  ? "input-control steer-perm-select steer-perm-bypass"
+                  : "input-control steer-perm-select"
+              }
+              value={steerPermissionMode}
+              disabled={isBatchBusy}
+              onChange={(event) =>
+                updateSteerPermissionMode(parsePermissionMode(event.target.value))
+              }
+            >
+              {permissionModeOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
                 </option>
               ))}
             </select>
@@ -1538,6 +1579,8 @@ export function RadarView({
                               path: activeSession.cwd,
                               harness: activeSession.harness,
                               sessionId: activeSession.sessionId,
+                              permissionMode:
+                                steerPermissionMode !== "default" ? steerPermissionMode : undefined,
                             })
                       }
                     >
@@ -1683,7 +1726,9 @@ export function RadarView({
                       return;
                     }
                     if (onSteerSession) {
-                      void Promise.resolve(onSteerSession(activeSession, trimmed)).then(() => {
+                      void Promise.resolve(
+                        onSteerSession(activeSession, trimmed, steerPermissionMode),
+                      ).then(() => {
                         setSteerPrompt("");
                       });
                     }
@@ -1707,6 +1752,28 @@ export function RadarView({
                       </option>
                     ))}
                   </select>
+                  {!isActiveDesktopApp ? (
+                    <select
+                      aria-label="Steer permission mode"
+                      title="CLI permission mode used for Steer and Resume in Terminal"
+                      className={
+                        steerPermissionMode === "bypass"
+                          ? "input-control steer-perm-select steer-perm-bypass"
+                          : "input-control steer-perm-select"
+                      }
+                      value={steerPermissionMode}
+                      disabled={isSteering}
+                      onChange={(event) =>
+                        updateSteerPermissionMode(parsePermissionMode(event.target.value))
+                      }
+                    >
+                      {permissionModeOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
                   <input
                     ref={steerInputRef}
                     type="text"

@@ -295,7 +295,15 @@ describe("RadarView context bar controls", () => {
 
     await user.selectOptions(screen.getByRole("combobox", { name: "Quick prompt" }), "Continue");
     await user.click(screen.getByRole("button", { name: "Send prompt" }));
-    expect(onSteerSession).toHaveBeenCalledWith(session, "Continue");
+    expect(onSteerSession).toHaveBeenCalledWith(session, "Continue", "auto");
+
+    const permissionSelect = screen.getByRole("combobox", { name: "Steer permission mode" });
+    await user.selectOptions(permissionSelect, "bypass");
+    expect(permissionSelect).toHaveClass("steer-perm-bypass");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Quick prompt" }), "Check git diff");
+    await user.click(screen.getByRole("button", { name: "Send prompt" }));
+    expect(onSteerSession).toHaveBeenCalledWith(session, "Check git diff", "bypass");
+    await user.selectOptions(permissionSelect, "auto");
 
     await user.click(screen.getByRole("button", { name: "Session actions" }));
     await user.click(screen.getByRole("menuitem", { name: "Open in VS Code" }));
@@ -315,6 +323,6 @@ describe("RadarView context bar controls", () => {
     await user.click(screen.getByRole("menuitem", { name: "Broadcast prompt..." }));
     await user.type(screen.getByRole("textbox", { name: "Broadcast prompt" }), "Run tests");
     await user.click(screen.getByRole("button", { name: /Send to 1/i }));
-    expect(onBatchSteerSessions).toHaveBeenCalledWith([session], "Run tests");
+    expect(onBatchSteerSessions).toHaveBeenCalledWith([session], "Run tests", "auto");
   });
 });

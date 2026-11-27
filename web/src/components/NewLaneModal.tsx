@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { RepoStatus, SpawnLaneInput } from "../domain/types";
+import { parsePermissionMode, permissionModeOptions } from "../domain/sessionPrefs";
+import type { PermissionMode, RepoStatus, SpawnLaneInput } from "../domain/types";
 
 export interface NewLaneInitialValues {
   readonly repoName?: string;
@@ -109,6 +110,7 @@ export function NewLaneModal({
   const [ticketKey, setTicketKey] = useState<string>("");
   const [branch, setBranch] = useState<string>("");
   const [harness, setHarness] = useState<HarnessChoice>("claude");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto");
   const [createWorktree, setCreateWorktree] = useState<boolean>(true);
   const [launchTerminal, setLaunchTerminal] = useState<boolean>(true);
   const [prompt, setPrompt] = useState<string>("");
@@ -118,6 +120,7 @@ export function NewLaneModal({
       return;
     }
     setTemplateId("custom");
+    setPermissionMode("auto");
     if (initialValues?.repoName) {
       setRepoName(initialValues.repoName);
     }
@@ -197,6 +200,7 @@ export function NewLaneModal({
               ticketKey: ticketKey.trim(),
               branch: branch.trim() !== "" ? branch.trim() : undefined,
               harness,
+              permissionMode: harness !== "" ? permissionMode : undefined,
               prompt: prompt.trim() !== "" ? prompt.trim() : undefined,
               createWorktree,
               launchTerminal,
@@ -320,6 +324,25 @@ export function NewLaneModal({
               </button>
             </div>
           </div>
+
+          {harness !== "" ? (
+            <label className="modal-field">
+              <span>Permission mode</span>
+              <select
+                aria-label="Permission mode"
+                className="input-control"
+                value={permissionMode}
+                onChange={(event) => setPermissionMode(parsePermissionMode(event.target.value))}
+                disabled={isSubmitting}
+              >
+                {permissionModeOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
 
           <label className="filter-field" style={{ cursor: "pointer" }}>
             <input

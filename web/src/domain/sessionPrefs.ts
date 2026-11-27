@@ -1,9 +1,53 @@
+import type { PermissionMode } from "./types";
+
 export interface SessionPreferences {
   readonly pinnedIds: readonly string[];
   readonly mutedIds: readonly string[];
 }
 
 const storageKey = "home-cockpit-session-prefs";
+const steerPermissionStorageKey = "home-cockpit-steer-permission-mode";
+
+export const permissionModeOptions: readonly {
+  readonly value: PermissionMode;
+  readonly label: string;
+}[] = [
+  { value: "auto", label: "Auto (safe)" },
+  { value: "bypass", label: "Bypass all" },
+  { value: "acceptEdits", label: "Accept edits" },
+  { value: "plan", label: "Plan (read-only)" },
+  { value: "default", label: "CLI default" },
+];
+
+export function parsePermissionMode(value: string): PermissionMode {
+  switch (value) {
+    case "bypass":
+    case "acceptEdits":
+    case "plan":
+    case "default":
+    case "auto":
+      return value;
+    default:
+      return "auto";
+  }
+}
+
+export function readSteerPermissionMode(): PermissionMode {
+  try {
+    const raw = window.localStorage.getItem(steerPermissionStorageKey);
+    return raw ? parsePermissionMode(raw) : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+export function writeSteerPermissionMode(mode: PermissionMode): void {
+  try {
+    window.localStorage.setItem(steerPermissionStorageKey, mode);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
 
 const emptyPrefs: SessionPreferences = {
   pinnedIds: [],

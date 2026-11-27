@@ -2844,6 +2844,19 @@ a {
   padding: 6px 8px;
 }
 
+.steer-perm-select {
+  flex: 0 1 138px;
+  min-width: 118px;
+  font-size: 0.8rem;
+  padding: 6px 8px;
+}
+
+.steer-perm-bypass {
+  border-color: var(--hold-border);
+  background-color: var(--hold-bg);
+  color: var(--hold);
+}
+
 .master-group-heading {
   padding: 6px 8px 2px;
   font-size: 0.72rem;

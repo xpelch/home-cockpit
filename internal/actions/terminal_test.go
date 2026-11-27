@@ -7,7 +7,7 @@ import (
 )
 
 func TestBuildTerminalCommand(t *testing.T) {
-	exe, args, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "claude", "abc-123", true)
+	exe, args, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "claude", "abc-123", "", true)
 	if err != nil {
 		t.Fatalf("windows wt: %v", err)
 	}
@@ -16,35 +16,47 @@ func TestBuildTerminalCommand(t *testing.T) {
 		t.Fatalf("got %s %v, want wt.exe %v", exe, args, wantWT)
 	}
 
-	exeFallback, argsFallback, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "codex", "01a1faac", false)
+	exeAuto, argsAuto, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "claude", "abc-123", PermissionAuto, true)
+	if err != nil {
+		t.Fatalf("windows wt claude auto: %v", err)
+	}
+	wantWTAuto := []string{"-d", `c:\Programming\demo`, "powershell", "-NoExit", "-Command", "claude --resume abc-123 --permission-mode auto"}
+	if exeAuto != "wt.exe" || !reflect.DeepEqual(argsAuto, wantWTAuto) {
+		t.Fatalf("got %s %v, want wt.exe %v", exeAuto, argsAuto, wantWTAuto)
+	}
+
+	exeFallback, argsFallback, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "codex", "01a1faac", PermissionBypass, false)
 	if err != nil {
 		t.Fatalf("windows fallback: %v", err)
 	}
-	wantFallback := []string{"/c", "start", "", "/D", `c:\Programming\demo`, "powershell", "-NoExit", "-Command", "codex resume 01a1faac"}
+	wantFallback := []string{"/c", "start", "", "/D", `c:\Programming\demo`, "powershell", "-NoExit", "-Command", "codex resume --dangerously-bypass-approvals-and-sandbox 01a1faac"}
 	if exeFallback != "cmd" || !reflect.DeepEqual(argsFallback, wantFallback) {
 		t.Fatalf("got %s %v, want cmd %v", exeFallback, argsFallback, wantFallback)
 	}
 
-	exeMac, argsMac, err := BuildTerminalCommand("darwin", "/tmp/demo", "", "", false)
+	exeMac, argsMac, err := BuildTerminalCommand("darwin", "/tmp/demo", "", "", "", false)
 	if err != nil || exeMac != "open" || len(argsMac) != 3 {
 		t.Fatalf("unexpected darwin command: %s %v (%v)", exeMac, argsMac, err)
 	}
 
-	exeLinux, argsLinux, err := BuildTerminalCommand("linux", "/tmp/demo", "claude", "sess_1", false)
+	exeLinux, argsLinux, err := BuildTerminalCommand("linux", "/tmp/demo", "claude", "sess_1", "", false)
 	if err != nil || exeLinux != "x-terminal-emulator" || argsLinux[2] != "-e" {
 		t.Fatalf("unexpected linux command: %s %v (%v)", exeLinux, argsLinux, err)
 	}
 
-	exeAgy, argsAgy, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "antigravity", "328df99f-ff86", true)
-	wantAgy := []string{"-d", `c:\Programming\demo`, "powershell", "-NoExit", "-Command", "agy --resume 328df99f-ff86"}
+	exeAgy, argsAgy, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "antigravity", "328df99f-ff86", PermissionAuto, true)
+	wantAgy := []string{"-d", `c:\Programming\demo`, "powershell", "-NoExit", "-Command", "agy --resume 328df99f-ff86 --mode auto"}
 	if err != nil || exeAgy != "wt.exe" || !reflect.DeepEqual(argsAgy, wantAgy) {
 		t.Fatalf("unexpected antigravity resume command: %s %v (%v)", exeAgy, argsAgy, err)
 	}
 
-	if _, _, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "claude", "bad; rm -rf /", true); err == nil {
+	if _, _, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "claude", "bad; rm -rf /", "", true); err == nil {
 		t.Fatalf("expected injection sessionId to be rejected")
 	}
-	if _, _, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "zsh", "abc-123", true); err == nil {
+	if _, _, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "claude", "abc-123", "bogus", true); err == nil {
+		t.Fatalf("expected unsupported permissionMode to be rejected")
+	}
+	if _, _, err := BuildTerminalCommand("windows", `c:\Programming\demo`, "zsh", "abc-123", "", true); err == nil {
 		t.Fatalf("expected unsupported harness to be rejected")
 	}
 }
@@ -68,6 +80,7 @@ func TestBuildLaneTerminalCommand(t *testing.T) {
 		harness            string
 		ticketKey          string
 		stateFile          string
+		permissionMode     string
 		hasWindowsTerminal bool
 		wantExe            string
 		wantArgs           []string
@@ -86,6 +99,54 @@ func TestBuildLaneTerminalCommand(t *testing.T) {
 				"-d", `c:\Programming\demo-ABC-1`,
 				"powershell", "-NoExit", "-Command",
 				"& claude 'Read tickets/ABC-1/state.md and start working on ticket ABC-1.'",
+			},
+		},
+		{
+			name:               "windows wt claude auto permission",
+			goos:               "windows",
+			dir:                `c:\Programming\demo-ABC-1`,
+			harness:            "claude",
+			ticketKey:          "ABC-1",
+			stateFile:          "tickets/ABC-1/state.md",
+			permissionMode:     PermissionAuto,
+			hasWindowsTerminal: true,
+			wantExe:            "wt.exe",
+			wantArgs: []string{
+				"-d", `c:\Programming\demo-ABC-1`,
+				"powershell", "-NoExit", "-Command",
+				"& claude --permission-mode auto 'Read tickets/ABC-1/state.md and start working on ticket ABC-1.'",
+			},
+		},
+		{
+			name:               "windows wt codex auto permission",
+			goos:               "windows",
+			dir:                `c:\Programming\demo-ABC-1`,
+			harness:            "codex",
+			ticketKey:          "ABC-1",
+			stateFile:          "tickets/ABC-1/state.md",
+			permissionMode:     PermissionAuto,
+			hasWindowsTerminal: true,
+			wantExe:            "wt.exe",
+			wantArgs: []string{
+				"-d", `c:\Programming\demo-ABC-1`,
+				"powershell", "-NoExit", "-Command",
+				"& codex -a never 'Read tickets/ABC-1/state.md and start working on ticket ABC-1.'",
+			},
+		},
+		{
+			name:               "windows wt antigravity bypass permission",
+			goos:               "windows",
+			dir:                `c:\Programming\demo-ABC-6`,
+			harness:            "antigravity",
+			ticketKey:          "ABC-6",
+			stateFile:          "tickets/ABC-6/state.md",
+			permissionMode:     PermissionBypass,
+			hasWindowsTerminal: true,
+			wantExe:            "wt.exe",
+			wantArgs: []string{
+				"-d", `c:\Programming\demo-ABC-6`,
+				"powershell", "-NoExit", "-Command",
+				"& agy --dangerously-skip-permissions -i 'Read tickets/ABC-6/state.md and start working on ticket ABC-6.'",
 			},
 		},
 		{
@@ -187,6 +248,14 @@ func TestBuildLaneTerminalCommand(t *testing.T) {
 			harness: "bash",
 			wantErr: true,
 		},
+		{
+			name:           "rejects unsupported permission mode",
+			goos:           "windows",
+			dir:            `c:\Programming\demo`,
+			harness:        "claude",
+			permissionMode: "unsafe",
+			wantErr:        true,
+		},
 	}
 
 	for _, testCase := range cases {
@@ -197,6 +266,7 @@ func TestBuildLaneTerminalCommand(t *testing.T) {
 				testCase.harness,
 				testCase.ticketKey,
 				testCase.stateFile,
+				testCase.permissionMode,
 				testCase.hasWindowsTerminal,
 			)
 			if testCase.wantErr {

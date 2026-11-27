@@ -526,6 +526,7 @@ describe("App", () => {
       path: "D:/Games/fire_red_project",
       harness: "claude",
       sessionId: "404431b3-0000",
+      permissionMode: "auto",
     });
     expect(screen.queryByLabelText("Workspace situation")).not.toBeInTheDocument();
     const progressbar = screen.getByRole("progressbar", { name: "Context usage" });
@@ -672,6 +673,7 @@ describe("App", () => {
       ticketKey: "glace-vive-250",
       branch: undefined,
       harness: "claude",
+      permissionMode: "auto",
       prompt: "Build Slice 3",
       createWorktree: true,
       launchTerminal: true,
@@ -698,6 +700,7 @@ describe("App", () => {
       ticketKey: "glace-vive-agy",
       branch: undefined,
       harness: "antigravity",
+      permissionMode: "auto",
       prompt: undefined,
       createWorktree: true,
       launchTerminal: true,
