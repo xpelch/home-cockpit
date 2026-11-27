@@ -34,6 +34,8 @@ interface NeedsYouViewProps {
   readonly onGoToSweep: () => void;
   readonly onGoToRadar: () => void;
   readonly onGoToTickets?: () => void;
+  readonly onInspectSession?: (sessionId: string) => void;
+  readonly onOpenFleetBoard?: () => void;
   readonly renderTicketDetail?: (ticket: Ticket) => ReactNode;
 }
 
@@ -275,6 +277,8 @@ export function NeedsYouView({
   onGoToSweep,
   onGoToRadar,
   onGoToTickets,
+  onInspectSession,
+  onOpenFleetBoard,
   renderTicketDetail,
 }: NeedsYouViewProps): ReactNode {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -411,141 +415,162 @@ export function NeedsYouView({
     );
   };
 
+  const isSplitMode = Boolean(selectedTicket && renderTicketDetail);
+
   const inboxBody = (
     <div>
-      <div className="situation-strip" aria-label="Workspace situation">
-        <div className="situation-cell">
-          <span className="situation-label">Needs You</span>
-          <span
-            className="situation-value"
-            style={{ color: partition.needsYouCount > 0 ? "var(--hold)" : "var(--ok)" }}
+      {!isSplitMode ? (
+        <div className="situation-strip" aria-label="Workspace situation">
+          <div className="situation-cell">
+            <span className="situation-label">Needs You</span>
+            <span
+              className="situation-value"
+              style={{ color: partition.needsYouCount > 0 ? "var(--hold)" : "var(--ok)" }}
+            >
+              {partition.needsYouCount}
+            </span>
+            <span className="situation-hint">
+              {partition.decisionGroups.length} decisions · {partition.blockerTickets.length} blockers ·{" "}
+              {partition.openPrTickets.length} PRs
+            </span>
+          </div>
+
+          <button
+            type="button"
+            className="situation-cell"
+            onClick={onGoToRadar}
           >
-            {partition.needsYouCount}
-          </span>
-          <span className="situation-hint">
-            {partition.decisionGroups.length} decisions · {partition.blockerTickets.length} blockers ·{" "}
-            {partition.openPrTickets.length} PRs
-          </span>
+            <span className="situation-label">Agent Radar</span>
+            <span
+              className="situation-value"
+              style={{
+                color:
+                  expiringCount > 0
+                    ? "var(--new)"
+                    : activeCount > 0
+                      ? "var(--ok)"
+                      : "var(--ink)",
+              }}
+            >
+              {activeCount} active
+            </span>
+            <span className="situation-hint">
+              {expiringCount} expiring cache · {workspaceSessionsCount} in workspace
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="situation-cell"
+            onClick={onGoToSweep}
+          >
+            <span className="situation-label">Ready to Sweep</span>
+            <span
+              className="situation-value"
+              style={{ color: partition.sweepCount > 0 ? "var(--new)" : "var(--muted)" }}
+            >
+              {partition.sweepCount}
+            </span>
+            <span className="situation-hint">
+              {partition.sweepAutoResumes.length} resumes · {partition.sweepMergedTickets.length} merged ·{" "}
+              {partition.sweepWorktrees.length} worktrees
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="situation-cell"
+            onClick={onGoToTickets}
+          >
+            <span className="situation-label">In Flight</span>
+            <span className="situation-value">{partition.inFlightCount}</span>
+            <span className="situation-hint">active unmerged tickets</span>
+          </button>
         </div>
-
-        <button
-          type="button"
-          className="situation-cell"
-          onClick={onGoToRadar}
-        >
-          <span className="situation-label">Agent Radar</span>
-          <span
-            className="situation-value"
-            style={{
-              color:
-                expiringCount > 0
-                  ? "var(--new)"
-                  : activeCount > 0
-                    ? "var(--ok)"
-                    : "var(--ink)",
-            }}
-          >
-            {activeCount} active
-          </span>
-          <span className="situation-hint">
-            {expiringCount} expiring cache · {workspaceSessionsCount} in workspace
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className="situation-cell"
-          onClick={onGoToSweep}
-        >
-          <span className="situation-label">Ready to Sweep</span>
-          <span
-            className="situation-value"
-            style={{ color: partition.sweepCount > 0 ? "var(--new)" : "var(--muted)" }}
-          >
-            {partition.sweepCount}
-          </span>
-          <span className="situation-hint">
-            {partition.sweepAutoResumes.length} resumes · {partition.sweepMergedTickets.length} merged ·{" "}
-            {partition.sweepWorktrees.length} worktrees
-          </span>
-        </button>
-
-        <button
-          type="button"
-          className="situation-cell"
-          onClick={onGoToTickets}
-        >
-          <span className="situation-label">In Flight</span>
-          <span className="situation-value">{partition.inFlightCount}</span>
-          <span className="situation-hint">active unmerged tickets</span>
-        </button>
-      </div>
+      ) : null}
 
       {hotSessions.length > 0 ? (
-        <div className="radar-alert-strip" aria-label="Live workspace sessions">
-          <div>
+        <div className="live-agents-strip" aria-label="Live workspace sessions">
+          <div className="live-agents-strip-header">
             <strong>{hotSessions.length} live session(s) in this workspace</strong>
-            <div className="ledger-row-note" style={{ margin: "2px 0 0" }}>
-              {hotSessions.slice(0, 2).map((session, index) => (
-                <span key={session.sessionId}>
-                  {index > 0 ? " · " : ""}
-                  <span className="code-chip">{session.harness}</span>{" "}
-                  {session.matchedRepo ?? session.title} (
-                  {formatTokensCompact(session.contextTokens)} tok ·{" "}
-                  {formatRemaining(session, nowMs)})
-                </span>
-              ))}
+            <div className="ledger-row-actions">
+              {onOpenFleetBoard ? (
+                <button type="button" className="btn" onClick={onOpenFleetBoard}>
+                  Fleet Board →
+                </button>
+              ) : null}
+              <button type="button" className="btn" onClick={onGoToRadar}>
+                Open Agents →
+              </button>
             </div>
           </div>
-          <div className="ledger-row-actions">
-            {hotSessions[0]?.cwd ? (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  const active = hotSessions[0];
-                  if (!active) {
-                    return;
-                  }
-                  const isDesktopApp =
-                    active.harness === "antigravity" && active.surface === "app";
-                  if (isDesktopApp) {
-                    onOpenTerminal({ path: active.cwd });
-                  } else {
-                    onOpenTerminal({
-                      path: active.cwd,
-                      harness: active.harness,
-                      sessionId: active.sessionId,
-                    });
-                  }
-                }}
-              >
-                {hotSessions[0]?.harness === "antigravity" &&
-                hotSessions[0]?.surface === "app"
-                  ? "Open Terminal"
-                  : "Resume in Terminal"}
-              </button>
-            ) : null}
-            {hotSessions[0] ? (
-              <button
-                type="button"
-                className="btn"
-                onClick={() =>
-                  onCopyText(
-                    hotSessions[0]?.resumeCommand ?? "",
-                    `Copied ${hotSessions[0]?.resumeCommand ?? ""}`,
-                  )
-                }
-              >
-                {hotSessions[0]?.harness === "antigravity" &&
-                hotSessions[0]?.surface === "app"
-                  ? "Copy link"
-                  : "Copy resume"}
-              </button>
-            ) : null}
-            <button type="button" className="btn" onClick={onGoToRadar}>
-              Open Agents →
-            </button>
+          <div className="live-agents-mini-grid">
+            {hotSessions.slice(0, 4).map((session) => {
+              const isDesktopApp =
+                session.harness === "antigravity" && session.surface === "app";
+              const contextPct =
+                session.contextWindow > 0
+                  ? Math.min(100, Math.round((session.contextTokens / session.contextWindow) * 100))
+                  : 0;
+              return (
+                <div key={session.sessionId} className="live-agent-mini-card">
+                  <div className="ledger-row-meta" style={{ marginBottom: "2px" }}>
+                    <span className="code-chip">{session.harness}</span>
+                    {session.matchedRepo ? (
+                      <span className="code-chip">{session.matchedRepo}</span>
+                    ) : null}
+                    {session.activityPhase === "waiting-input" ? (
+                      <span className="stamp stamp-ok">Waiting</span>
+                    ) : session.activityPhase === "running-tool" ? (
+                      <span className="stamp stamp-new">{session.activeTool || "Running"}</span>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    className="fleet-card-title-btn"
+                    onClick={() =>
+                      onInspectSession
+                        ? onInspectSession(session.sessionId)
+                        : onGoToRadar()
+                    }
+                  >
+                    {session.title}
+                  </button>
+                  <div className="ledger-row-note" style={{ margin: 0, fontSize: "0.74rem" }}>
+                    {formatTokensCompact(session.contextTokens)} ({contextPct}%) ·{" "}
+                    {formatRemaining(session, nowMs)}
+                  </div>
+                  <div className="fleet-card-actions" style={{ marginTop: "4px" }}>
+                    {onInspectSession ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => onInspectSession(session.sessionId)}
+                      >
+                        Inspect
+                      </button>
+                    ) : null}
+                    {session.cwd ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() =>
+                          isDesktopApp
+                            ? onOpenTerminal({ path: session.cwd })
+                            : onOpenTerminal({
+                                path: session.cwd,
+                                harness: session.harness,
+                                sessionId: session.sessionId,
+                              })
+                        }
+                      >
+                        {isDesktopApp ? "Open Terminal" : "Resume in Terminal"}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : null}

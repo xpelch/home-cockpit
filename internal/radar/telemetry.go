@@ -8,12 +8,31 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xpelch/home-cockpit/internal/workspace"
 )
+
+type cachedTelemetryRecord struct {
+	modTimeUnixNano int64
+	sizeBytes       int64
+	record          sessionTelemetryRecord
+	ok              bool
+}
+
+type telemetryFileTask struct {
+	harness         string
+	surface         string
+	sessionID       string
+	annotationTitle string
+	filePath        string
+	modTime         time.Time
+	sizeBytes       int64
+}
 
 const (
 	defaultTelemetryDays = 7
@@ -202,10 +221,7 @@ func (scanner *Scanner) ComputeTelemetry(
 		return snapshot
 	}
 
-	parsedSessions := make([]sessionTelemetryRecord, 0)
-	parsedSessions = append(parsedSessions, scanner.collectClaudeTelemetry(ctx, startDay)...)
-	parsedSessions = append(parsedSessions, scanner.collectCodexTelemetry(ctx, startDay)...)
-	parsedSessions = append(parsedSessions, scanner.collectAntigravityTelemetry(ctx, startDay)...)
+	parsedSessions := scanner.collectAllTelemetryConcurrent(ctx, startDay)
 
 	harnessMap := make(map[string]*HarnessTelemetry)
 	modelMap := make(map[string]*ModelTelemetry)
@@ -402,18 +418,126 @@ type claudeTelemetryLine struct {
 	} `json:"message"`
 }
 
-func (scanner *Scanner) collectClaudeTelemetry(ctx context.Context, cutoff time.Time) []sessionTelemetryRecord {
+func (scanner *Scanner) collectAllTelemetryConcurrent(
+	ctx context.Context,
+	cutoff time.Time,
+) []sessionTelemetryRecord {
+	var tasks []telemetryFileTask
+	tasks = append(tasks, scanner.listClaudeTelemetryTasks(cutoff)...)
+	tasks = append(tasks, scanner.listCodexTelemetryTasks(cutoff)...)
+	tasks = append(tasks, scanner.listAntigravityTelemetryTasks(cutoff)...)
+	if len(tasks) == 0 {
+		return nil
+	}
+
+	records := make([]sessionTelemetryRecord, 0, len(tasks))
+	uncached := make([]telemetryFileTask, 0, len(tasks))
+
+	scanner.telemetryMu.Lock()
+	for _, task := range tasks {
+		if scanner.telemetryFiles != nil {
+			if cached, hit := scanner.telemetryFiles[task.filePath]; hit &&
+				cached.modTimeUnixNano == task.modTime.UnixNano() &&
+				cached.sizeBytes == task.sizeBytes {
+				if cached.ok {
+					records = append(records, cached.record)
+				}
+				continue
+			}
+		}
+		uncached = append(uncached, task)
+	}
+	scanner.telemetryMu.Unlock()
+
+	if len(uncached) == 0 {
+		return records
+	}
+
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > len(uncached) {
+		workers = len(uncached)
+	}
+
+	taskCh := make(chan telemetryFileTask, len(uncached))
+	for _, task := range uncached {
+		taskCh <- task
+	}
+	close(taskCh)
+
+	type parsedOutcome struct {
+		task   telemetryFileTask
+		record sessionTelemetryRecord
+		ok     bool
+	}
+	outcomeCh := make(chan parsedOutcome, len(uncached))
+
+	var waitGroup sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			for task := range taskCh {
+				if ctx.Err() != nil {
+					return
+				}
+				var record sessionTelemetryRecord
+				var ok bool
+				switch task.harness {
+				case "claude":
+					record, ok = parseClaudeTelemetryFile(task.filePath, task.modTime)
+				case "codex":
+					record, ok = parseCodexTelemetryFile(task.filePath, task.modTime)
+				case "antigravity":
+					record, ok = parseAntigravityTelemetryFile(
+						task.filePath,
+						task.sessionID,
+						task.surface,
+						task.annotationTitle,
+						task.modTime,
+					)
+				}
+				outcomeCh <- parsedOutcome{task: task, record: record, ok: ok}
+			}
+		}()
+	}
+	waitGroup.Wait()
+	close(outcomeCh)
+
+	scanner.telemetryMu.Lock()
+	if scanner.telemetryFiles == nil {
+		scanner.telemetryFiles = make(map[string]cachedTelemetryRecord)
+	}
+	for outcome := range outcomeCh {
+		scanner.telemetryFiles[outcome.task.filePath] = cachedTelemetryRecord{
+			modTimeUnixNano: outcome.task.modTime.UnixNano(),
+			sizeBytes:       outcome.task.sizeBytes,
+			record:          outcome.record,
+			ok:              outcome.ok,
+		}
+		if outcome.ok {
+			records = append(records, outcome.record)
+		}
+	}
+	scanner.telemetryMu.Unlock()
+
+	return records
+}
+
+func (scanner *Scanner) listClaudeTelemetryTasks(cutoff time.Time) []telemetryFileTask {
 	projectsDir := filepath.Join(scanner.userHomeDir, ".claude", "projects")
 	projectEntries, err := os.ReadDir(projectsDir)
 	if err != nil {
 		return nil
 	}
 
-	var records []sessionTelemetryRecord
+	var tasks []telemetryFileTask
 	for _, projectEntry := range projectEntries {
-		if ctx.Err() != nil {
-			break
-		}
 		if !projectEntry.IsDir() {
 			continue
 		}
@@ -430,11 +554,35 @@ func (scanner *Scanner) collectClaudeTelemetry(ctx context.Context, cutoff time.
 			if infoErr != nil || info.ModTime().UTC().Before(cutoff) {
 				continue
 			}
-			fullPath := filepath.Join(projectPath, fileEntry.Name())
-			record, ok := parseClaudeTelemetryFile(fullPath, info.ModTime().UTC())
-			if ok {
-				records = append(records, record)
-			}
+			tasks = append(tasks, telemetryFileTask{
+				harness:   "claude",
+				filePath:  filepath.Join(projectPath, fileEntry.Name()),
+				modTime:   info.ModTime().UTC(),
+				sizeBytes: info.Size(),
+			})
+		}
+	}
+	return tasks
+}
+
+func shouldParseClaudeTelemetryLine(line string) bool {
+	return strings.Contains(line, `"usage"`) ||
+		strings.Contains(line, `"modelUsage"`) ||
+		strings.Contains(line, `"cwd"`) ||
+		strings.Contains(line, `"customTitle"`) ||
+		strings.Contains(line, `"agentName"`) ||
+		strings.Contains(line, `"lastPrompt"`) ||
+		strings.Contains(line, `"modelId"`)
+}
+
+func (scanner *Scanner) collectClaudeTelemetry(ctx context.Context, cutoff time.Time) []sessionTelemetryRecord {
+	var records []sessionTelemetryRecord
+	for _, task := range scanner.listClaudeTelemetryTasks(cutoff) {
+		if ctx.Err() != nil {
+			break
+		}
+		if record, ok := parseClaudeTelemetryFile(task.filePath, task.modTime); ok {
+			records = append(records, record)
 		}
 	}
 	return records
@@ -477,7 +625,7 @@ func parseClaudeTelemetryFile(filePath string, modTime time.Time) (sessionTeleme
 	for {
 		rawLine, readErr := reader.ReadString('\n')
 		trimmed := strings.TrimSpace(rawLine)
-		if trimmed != "" && strings.HasPrefix(trimmed, "{") {
+		if trimmed != "" && strings.HasPrefix(trimmed, "{") && shouldParseClaudeTelemetryLine(trimmed) {
 			var parsed claudeTelemetryLine
 			if json.Unmarshal([]byte(trimmed), &parsed) == nil {
 				if parsed.CWD != "" {
@@ -623,15 +771,15 @@ func parseClaudeTelemetryFile(filePath string, modTime time.Time) (sessionTeleme
 	}, true
 }
 
-func (scanner *Scanner) collectCodexTelemetry(ctx context.Context, cutoff time.Time) []sessionTelemetryRecord {
+func (scanner *Scanner) listCodexTelemetryTasks(cutoff time.Time) []telemetryFileTask {
 	codexDir := filepath.Join(scanner.userHomeDir, ".codex", "sessions")
 	if _, err := os.Stat(codexDir); err != nil {
 		return nil
 	}
 
-	var records []sessionTelemetryRecord
+	var tasks []telemetryFileTask
 	_ = filepath.WalkDir(codexDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || ctx.Err() != nil || entry.IsDir() {
+		if walkErr != nil || entry.IsDir() {
 			return nil
 		}
 		lowerName := strings.ToLower(entry.Name())
@@ -642,11 +790,33 @@ func (scanner *Scanner) collectCodexTelemetry(ctx context.Context, cutoff time.T
 		if infoErr != nil || info.ModTime().UTC().Before(cutoff) {
 			return nil
 		}
-		if record, ok := parseCodexTelemetryFile(path, info.ModTime().UTC()); ok {
-			records = append(records, record)
-		}
+		tasks = append(tasks, telemetryFileTask{
+			harness:   "codex",
+			filePath:  path,
+			modTime:   info.ModTime().UTC(),
+			sizeBytes: info.Size(),
+		})
 		return nil
 	})
+	return tasks
+}
+
+func shouldParseCodexTelemetryLine(line string) bool {
+	return strings.Contains(line, `"session_meta"`) ||
+		strings.Contains(line, `"token_count"`) ||
+		strings.Contains(line, `"user_message"`)
+}
+
+func (scanner *Scanner) collectCodexTelemetry(ctx context.Context, cutoff time.Time) []sessionTelemetryRecord {
+	var records []sessionTelemetryRecord
+	for _, task := range scanner.listCodexTelemetryTasks(cutoff) {
+		if ctx.Err() != nil {
+			break
+		}
+		if record, ok := parseCodexTelemetryFile(task.filePath, task.modTime); ok {
+			records = append(records, record)
+		}
+	}
 	return records
 }
 
@@ -686,7 +856,7 @@ func parseCodexTelemetryFile(filePath string, modTime time.Time) (sessionTelemet
 	for {
 		rawLine, readErr := reader.ReadString('\n')
 		trimmed := strings.TrimSpace(rawLine)
-		if trimmed != "" && strings.HasPrefix(trimmed, "{") {
+		if trimmed != "" && strings.HasPrefix(trimmed, "{") && shouldParseCodexTelemetryLine(trimmed) {
 			var parsed codexLine
 			if json.Unmarshal([]byte(trimmed), &parsed) == nil {
 				if parsed.Timestamp != "" {
@@ -776,7 +946,7 @@ func parseCodexTelemetryFile(filePath string, modTime time.Time) (sessionTelemet
 	}, true
 }
 
-func (scanner *Scanner) collectAntigravityTelemetry(ctx context.Context, cutoff time.Time) []sessionTelemetryRecord {
+func (scanner *Scanner) listAntigravityTelemetryTasks(cutoff time.Time) []telemetryFileTask {
 	roots := []struct {
 		dir     string
 		surface string
@@ -786,7 +956,7 @@ func (scanner *Scanner) collectAntigravityTelemetry(ctx context.Context, cutoff 
 	}
 
 	seen := make(map[string]bool)
-	var records []sessionTelemetryRecord
+	var tasks []telemetryFileTask
 	for _, target := range roots {
 		brainDir := filepath.Join(target.dir, "brain")
 		entries, err := os.ReadDir(brainDir)
@@ -795,9 +965,6 @@ func (scanner *Scanner) collectAntigravityTelemetry(ctx context.Context, cutoff 
 		}
 		annotationsDir := filepath.Join(target.dir, "annotations")
 		for _, entry := range entries {
-			if ctx.Err() != nil {
-				break
-			}
 			if !entry.IsDir() {
 				continue
 			}
@@ -810,11 +977,34 @@ func (scanner *Scanner) collectAntigravityTelemetry(ctx context.Context, cutoff 
 			if statErr != nil || info.IsDir() || info.ModTime().UTC().Before(cutoff) {
 				continue
 			}
-			title := readAntigravityAnnotationTitle(filepath.Join(annotationsDir, convID+".pbtxt"))
-			if record, ok := parseAntigravityTelemetryFile(transcriptPath, convID, target.surface, title, info.ModTime().UTC()); ok {
-				seen[convID] = true
-				records = append(records, record)
-			}
+			seen[convID] = true
+			tasks = append(tasks, telemetryFileTask{
+				harness:         "antigravity",
+				surface:         target.surface,
+				sessionID:       convID,
+				annotationTitle: readAntigravityAnnotationTitle(filepath.Join(annotationsDir, convID+".pbtxt")),
+				filePath:        transcriptPath,
+				modTime:         info.ModTime().UTC(),
+				sizeBytes:       info.Size(),
+			})
+		}
+	}
+	return tasks
+}
+
+func shouldParseAntigravityTelemetryLine(line string) bool {
+	return strings.Contains(line, `"PLANNER_RESPONSE"`) ||
+		strings.Contains(line, `"USER_INPUT"`)
+}
+
+func (scanner *Scanner) collectAntigravityTelemetry(ctx context.Context, cutoff time.Time) []sessionTelemetryRecord {
+	var records []sessionTelemetryRecord
+	for _, task := range scanner.listAntigravityTelemetryTasks(cutoff) {
+		if ctx.Err() != nil {
+			break
+		}
+		if record, ok := parseAntigravityTelemetryFile(task.filePath, task.sessionID, task.surface, task.annotationTitle, task.modTime); ok {
+			records = append(records, record)
 		}
 	}
 	return records
@@ -847,7 +1037,7 @@ func parseAntigravityTelemetryFile(
 	for {
 		rawLine, readErr := reader.ReadString('\n')
 		trimmed := strings.TrimSpace(rawLine)
-		if trimmed != "" && strings.HasPrefix(trimmed, "{") {
+		if trimmed != "" && strings.HasPrefix(trimmed, "{") && shouldParseAntigravityTelemetryLine(trimmed) {
 			var parsed antigravityLine
 			if json.Unmarshal([]byte(trimmed), &parsed) == nil {
 				if parsed.CreatedAt != "" {

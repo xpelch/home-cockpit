@@ -1,6 +1,21 @@
 import { useState, type ReactNode } from "react";
 import type { TriagePartition } from "../domain/triage";
 import type { ActiveTab, RadarSnapshot, Snapshot } from "../domain/types";
+import {
+  ArchiveIcon,
+  BellIcon,
+  ChartIcon,
+  GitBranchIcon,
+  InboxIcon,
+  MoonIcon,
+  PlusIcon,
+  RadarIcon,
+  RefreshIcon,
+  SearchIcon,
+  SunIcon,
+  SweepIcon,
+  TicketIcon,
+} from "./Icons";
 import { Tooltip } from "./Tooltip";
 
 export type { ActiveTab } from "../domain/types";
@@ -13,6 +28,7 @@ interface HeaderProps {
   readonly activeTab: ActiveTab;
   readonly theme: ColorTheme;
   readonly alertsEnabled?: boolean;
+  readonly waitingAgentsCount?: number;
   readonly isRefreshing: boolean;
   readonly isLiveConnected?: boolean;
   readonly onSelectTab: (tab: ActiveTab) => void;
@@ -33,6 +49,7 @@ export function Header({
   activeTab,
   theme,
   alertsEnabled = false,
+  waitingAgentsCount = 0,
   isRefreshing,
   isLiveConnected = false,
   onSelectTab,
@@ -150,10 +167,12 @@ export function Header({
         <Tooltip content="Create a ticket + isolated worktree and launch an agent (n)">
           <button
             type="button"
+            aria-label="+ New Lane"
             className="btn btn-primary sidebar-cta"
             onClick={onOpenNewLane}
           >
-            + New Lane
+            <PlusIcon />
+            <span>New Lane</span>
           </button>
         </Tooltip>
       ) : null}
@@ -164,7 +183,10 @@ export function Header({
           className="btn sidebar-palette-btn"
           onClick={onOpenCommandPalette}
         >
-          <span>Search / Jump...</span>
+          <span className="sidebar-nav-label">
+            <SearchIcon />
+            <span>Search / Jump...</span>
+          </span>
           <kbd className="sidebar-shortcut">Ctrl+K</kbd>
         </button>
       ) : null}
@@ -179,9 +201,20 @@ export function Header({
             className="sidebar-nav-item"
             onClick={() => onSelectTab("needs-you")}
           >
-            <span>Needs You</span>
+            <span className="sidebar-nav-label">
+              <InboxIcon />
+              <span>Needs You</span>
+            </span>
             <span className="sidebar-nav-meta">
-              <span className="sidebar-count">{partition.needsYouCount}</span>
+              <span
+                className={
+                  partition.needsYouCount > 0
+                    ? "sidebar-count sidebar-count-alert"
+                    : "sidebar-count"
+                }
+              >
+                {partition.needsYouCount}
+              </span>
               <span className="sidebar-shortcut">1</span>
             </span>
           </button>
@@ -193,9 +226,20 @@ export function Header({
             className="sidebar-nav-item"
             onClick={() => onSelectTab("radar")}
           >
-            <span>Agents</span>
+            <span className="sidebar-nav-label">
+              <RadarIcon />
+              <span>Agents</span>
+            </span>
             <span className="sidebar-nav-meta">
-              <span className="sidebar-count">{workspaceSessions.length}</span>
+              <span
+                className={
+                  waitingAgentsCount > 0
+                    ? "sidebar-count sidebar-count-ok"
+                    : "sidebar-count"
+                }
+              >
+                {workspaceSessions.length}
+              </span>
               <span className="sidebar-shortcut">2</span>
             </span>
           </button>
@@ -207,10 +251,13 @@ export function Header({
             className="sidebar-nav-item"
             onClick={() => onSelectTab("tickets")}
           >
-            <span>All Tickets</span>
+            <span className="sidebar-nav-label">
+              <TicketIcon />
+              <span>All Tickets</span>
+            </span>
             <span className="sidebar-nav-meta">
               <span className="sidebar-count">{snapshot.tickets.length}</span>
-              <span className="sidebar-shortcut">4</span>
+              <span className="sidebar-shortcut">3</span>
             </span>
           </button>
 
@@ -221,10 +268,13 @@ export function Header({
             className="sidebar-nav-item"
             onClick={() => onSelectTab("repos")}
           >
-            <span>Repos &amp; Worktrees</span>
+            <span className="sidebar-nav-label">
+              <GitBranchIcon />
+              <span>Repos &amp; Worktrees</span>
+            </span>
             <span className="sidebar-nav-meta">
               <span className="sidebar-count">{snapshot.repos.length}</span>
-              <span className="sidebar-shortcut">5</span>
+              <span className="sidebar-shortcut">4</span>
             </span>
           </button>
         </div>
@@ -238,9 +288,12 @@ export function Header({
             className="sidebar-nav-item"
             onClick={() => onSelectTab("telemetry")}
           >
-            <span>Telemetry &amp; Cost</span>
+            <span className="sidebar-nav-label">
+              <ChartIcon />
+              <span>Telemetry &amp; Cost</span>
+            </span>
             <span className="sidebar-nav-meta">
-              <span className="sidebar-shortcut">7</span>
+              <span className="sidebar-shortcut">5</span>
             </span>
           </button>
         </div>
@@ -254,10 +307,13 @@ export function Header({
             className="sidebar-nav-item"
             onClick={() => onSelectTab("sweep")}
           >
-            <span>Sweep</span>
+            <span className="sidebar-nav-label">
+              <SweepIcon />
+              <span>Sweep</span>
+            </span>
             <span className="sidebar-nav-meta">
               <span className="sidebar-count">{partition.sweepCount}</span>
-              <span className="sidebar-shortcut">3</span>
+              <span className="sidebar-shortcut">6</span>
             </span>
           </button>
 
@@ -268,12 +324,15 @@ export function Header({
             className="sidebar-nav-item"
             onClick={() => onSelectTab("archive")}
           >
-            <span>Notes &amp; Archive</span>
+            <span className="sidebar-nav-label">
+              <ArchiveIcon />
+              <span>Notes &amp; Archive</span>
+            </span>
             <span className="sidebar-nav-meta">
               <span className="sidebar-count">
                 {snapshot.notes.length + snapshot.archive.length}
               </span>
-              <span className="sidebar-shortcut">6</span>
+              <span className="sidebar-shortcut">7</span>
             </span>
           </button>
         </div>
@@ -295,27 +354,38 @@ export function Header({
             </Tooltip>
           ) : null}
         </div>
-        <div className="sidebar-footer-actions">
+        <div className="sidebar-footer-grid">
           <button
             type="button"
-            className="btn"
+            className="btn sidebar-footer-btn"
             onClick={onRefresh}
             disabled={isRefreshing}
           >
-            {isRefreshing ? "Refreshing..." : "Refresh"}
+            <RefreshIcon />
+            <span>{isRefreshing ? "Refreshing" : "Refresh"}</span>
           </button>
-          <button type="button" className="btn" onClick={onToggleTheme}>
-            {theme === "light" ? "Dark" : "Light"}
+          <button
+            type="button"
+            className="btn sidebar-footer-btn"
+            onClick={onToggleTheme}
+          >
+            {theme === "light" ? <MoonIcon /> : <SunIcon />}
+            <span>{theme === "light" ? "Dark" : "Light"}</span>
           </button>
           {onToggleAlerts ? (
             <Tooltip content="Browser notifications when an agent waits on you or prompt cache expires soon">
               <button
                 type="button"
-                className={alertsEnabled ? "btn btn-choice-active" : "btn"}
+                className={
+                  alertsEnabled
+                    ? "btn btn-choice-active sidebar-footer-btn"
+                    : "btn sidebar-footer-btn"
+                }
                 aria-pressed={alertsEnabled}
                 onClick={onToggleAlerts}
               >
-                {alertsEnabled ? "Alerts On" : "Alerts"}
+                <BellIcon />
+                <span>{alertsEnabled ? "Alerts On" : "Alerts"}</span>
               </button>
             </Tooltip>
           ) : null}
@@ -323,11 +393,12 @@ export function Header({
             <Tooltip content="Keyboard shortcuts (?)">
               <button
                 type="button"
-                className="btn"
+                className="btn sidebar-footer-btn"
                 aria-label="Keyboard shortcuts"
                 onClick={onToggleShortcutsHelp}
               >
-                ?
+                <span>?</span>
+                <span>Shortcuts</span>
               </button>
             </Tooltip>
           ) : null}

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xpelch/home-cockpit/internal/workspace"
@@ -120,11 +121,13 @@ func (realClock) Now() time.Time {
 	return time.Now()
 }
 
-// Scanner discovers live and recent sessions under ~/.claude/projects and ~/.codex/sessions.
+// Scanner discovers live and recent sessions under ~/.claude/projects, ~/.codex/sessions, and Antigravity brains.
 type Scanner struct {
-	userHomeDir string
-	window      time.Duration
-	clock       Clock
+	userHomeDir    string
+	window         time.Duration
+	clock          Clock
+	telemetryMu    sync.Mutex
+	telemetryFiles map[string]cachedTelemetryRecord
 }
 
 // NewScanner builds a Scanner anchored at the current user's home directory.
@@ -145,9 +148,10 @@ func NewScannerWithHome(userHomeDir string, window time.Duration, clock Clock) *
 		clock = realClock{}
 	}
 	return &Scanner{
-		userHomeDir: userHomeDir,
-		window:      window,
-		clock:       clock,
+		userHomeDir:    userHomeDir,
+		window:         window,
+		clock:          clock,
+		telemetryFiles: make(map[string]cachedTelemetryRecord),
 	}
 }
 

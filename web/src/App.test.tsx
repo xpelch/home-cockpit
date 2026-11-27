@@ -702,5 +702,13 @@ describe("App", () => {
     await user.type(within(palette).getByRole("searchbox", { name: "Command search" }), "Telemetry");
     await user.keyboard("{Enter}");
     expect(await screen.findByText("$4.50")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: /1 waiting on you/i }));
+    expect(await screen.findByRole("button", { name: /Waiting \(1\)/i })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /gen3-engine ↗/i }));
+    expect(screen.getByRole("tab", { name: /^Repos & Worktrees/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 });

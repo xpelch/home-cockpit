@@ -47,6 +47,8 @@ interface TicketWorkspaceProps {
   readonly onCopyTicketPrompt: (ticket: Ticket) => void;
   readonly onArchiveTicket: (ticketKey: string) => void;
   readonly onSaveDecision: (input: SaveDecisionInput) => void;
+  readonly onInspectSession?: (sessionId: string) => void;
+  readonly onOpenRepoPath?: (targetPath: string) => void;
 }
 
 const maxVisibleDocTabs = 4;
@@ -78,6 +80,8 @@ export function TicketWorkspace({
   onCopyTicketPrompt,
   onArchiveTicket,
   onSaveDecision,
+  onInspectSession,
+  onOpenRepoPath,
 }: TicketWorkspaceProps): ReactNode {
   const [subTab, setSubTab] = useState<WorkspaceSubTab>("overview");
   const orderedFiles = useMemo(() => prioritizeTicketFiles(ticket.files), [ticket.files]);
@@ -252,7 +256,19 @@ export function TicketWorkspace({
               </button>
             ) : null}
             <span className="code-chip">{ticket.key}</span>
-            <span className="code-chip">{ticket.repo}</span>
+            {gitTargetPath && onOpenRepoPath ? (
+              <Tooltip content="Open repository & diff in Repos & Worktrees">
+                <button
+                  type="button"
+                  className="code-chip chip-btn"
+                  onClick={() => onOpenRepoPath(gitTargetPath)}
+                >
+                  {ticket.repo} ↗
+                </button>
+              </Tooltip>
+            ) : (
+              <span className="code-chip">{ticket.repo}</span>
+            )}
             <Tooltip content={ticketStageTooltip(ticket.stage)}>
               <span className={`stamp stamp-${stageTone}`}>{ticket.stageLabel}</span>
             </Tooltip>
@@ -811,7 +827,7 @@ export function TicketWorkspace({
           </div>
         ) : relatedSessions.length === 0 ? (
           <p className="ledger-row-note">
-            No recent Claude Code or Codex sessions matched {ticket.key} or {ticket.repo} in the last 24h.
+            No recent Claude Code, Codex, or Antigravity sessions matched {ticket.key} or {ticket.repo} in the last 24h.
           </p>
         ) : (
           <div className="ledger-list">
@@ -824,6 +840,7 @@ export function TicketWorkspace({
                 }
                 onOpenEditor={onOpenEditor}
                 onOpenTerminal={onOpenTerminal}
+                onInspectSession={onInspectSession}
               />
             ))}
           </div>

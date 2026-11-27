@@ -108,13 +108,12 @@ export function FleetBoardView({
               </p>
             ) : (
               column.sessions.map((session) => {
-                const effectiveLimit =
-                  session.compactionLimit && session.compactionLimit > 0
-                    ? session.compactionLimit
-                    : session.contextWindow;
                 const pct =
-                  effectiveLimit > 0
-                    ? Math.min(100, Math.round((session.contextTokens / effectiveLimit) * 100))
+                  session.contextWindow > 0
+                    ? Math.min(
+                        100,
+                        Math.round((session.contextTokens / session.contextWindow) * 100),
+                      )
                     : 0;
                 const matchedTicket = findTicketForSession(session, tickets, repos);
                 const isDesktopApp =

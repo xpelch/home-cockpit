@@ -18,6 +18,7 @@ import { InlineMarkdown } from "./MarkdownPreview";
 import { Tooltip } from "./Tooltip";
 
 export type RadarViewMode = "sessions" | "fleet";
+export type RadarStatusFilter = "all" | "waiting" | "active";
 
 const quickSteerPrompts: readonly string[] = [
   "Continue",
@@ -37,6 +38,8 @@ interface RadarViewProps {
   readonly onSelectSessionId?: (sessionId: string) => void;
   readonly viewMode?: RadarViewMode;
   readonly onViewModeChange?: (mode: RadarViewMode) => void;
+  readonly statusFilter?: RadarStatusFilter;
+  readonly onStatusFilterChange?: (filter: RadarStatusFilter) => void;
   readonly compactingSessionId?: string | null;
   readonly steeringSessionId?: string | null;
   readonly isLiveConnected?: boolean;
@@ -45,6 +48,7 @@ interface RadarViewProps {
   readonly onOpenEditor: (targetPath: string) => void;
   readonly onOpenTerminal?: (input: OpenTerminalInput) => void;
   readonly onOpenTicket?: (ticketKey: string) => void;
+  readonly onOpenRepoPath?: (targetPath: string) => void;
   readonly onCompactSession?: (session: AgentSession) => void;
   readonly onSteerSession?: (session: AgentSession, prompt: string) => Promise<void> | void;
   readonly onUpdateAutoCompact?: (session: AgentSession, percent: number) => void;
@@ -221,8 +225,8 @@ function sessionContextMetrics(session: AgentSession): {
   const hasCompactionLimit = compactionLimit > 0;
   const effectiveLimit = hasCompactionLimit ? compactionLimit : session.contextWindow;
   const pct =
-    effectiveLimit > 0
-      ? Math.min(100, Math.round((session.contextTokens / effectiveLimit) * 100))
+    session.contextWindow > 0
+      ? Math.min(100, Math.round((session.contextTokens / session.contextWindow) * 100))
       : 0;
   const fillPct = session.contextTokens > 0 ? Math.max(2, pct) : 0;
   const fillToneClass =
@@ -265,6 +269,13 @@ function resolveSessionAutoCompactPct(session: AgentSession): number {
 function formatHarnessChip(session: AgentSession): string {
   if (session.harness === "antigravity") {
     return session.surface === "cli" ? "antigravity cli" : "antigravity app";
+  }
+  return session.harness;
+}
+
+function formatCompactHarnessChip(session: AgentSession): string {
+  if (session.harness === "antigravity") {
+    return session.surface === "cli" ? "agy cli" : "agy app";
   }
   return session.harness;
 }
@@ -510,11 +521,13 @@ export function RadarSessionRow({
   onCopyResume,
   onOpenEditor,
   onOpenTerminal,
+  onInspectSession,
 }: {
   readonly session: AgentSession;
   readonly onCopyResume: (command: string) => void;
   readonly onOpenEditor: (targetPath: string) => void;
   readonly onOpenTerminal?: (input: OpenTerminalInput) => void;
+  readonly onInspectSession?: (sessionId: string) => void;
 }): ReactNode {
   const metrics = sessionContextMetrics(session);
   const phaseBadge = activityPhaseBadge(session);
@@ -589,6 +602,15 @@ export function RadarSessionRow({
           </Tooltip>
         ) : null}
         <CacheCountdown session={session} />
+        {onInspectSession ? (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onInspectSession(session.sessionId)}
+          >
+            Inspect in Agents →
+          </button>
+        ) : null}
         {session.cwd && session.belongsToWorkspace && onOpenTerminal ? (
           <button
             type="button"
@@ -636,6 +658,8 @@ export function RadarView({
   onSelectSessionId,
   viewMode: controlledViewMode,
   onViewModeChange,
+  statusFilter: controlledStatusFilter,
+  onStatusFilterChange,
   compactingSessionId,
   steeringSessionId,
   isLiveConnected = false,
@@ -644,6 +668,7 @@ export function RadarView({
   onOpenEditor,
   onOpenTerminal,
   onOpenTicket,
+  onOpenRepoPath,
   onCompactSession,
   onSteerSession,
   onUpdateAutoCompact,
@@ -652,6 +677,8 @@ export function RadarView({
   const [harnessFilter, setHarnessFilter] = useState<
     "all" | "claude" | "codex" | "antigravity"
   >("all");
+  const [internalStatusFilter, setInternalStatusFilter] =
+    useState<RadarStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [visibleLimit, setVisibleLimit] = useState<number>(initialSessionLimit);
   const [internalSelectedSessionId, setInternalSelectedSessionId] = useState<string | null>(null);
@@ -683,6 +710,11 @@ export function RadarView({
     setInternalViewMode(nextMode);
     onViewModeChange?.(nextMode);
   };
+  const statusFilter = controlledStatusFilter ?? internalStatusFilter;
+  const setStatusFilter = (nextFilter: RadarStatusFilter): void => {
+    setInternalStatusFilter(nextFilter);
+    onStatusFilterChange?.(nextFilter);
+  };
 
   if (!radar) {
     return (
@@ -698,10 +730,31 @@ export function RadarView({
       ? radar.sessions.filter((session) => session.belongsToWorkspace)
       : radar.sessions;
 
+  const waitingCount = scopedSessions.filter(
+    (session) => session.activityPhase === "waiting-input",
+  ).length;
+  const activePhaseCount = scopedSessions.filter(
+    (session) =>
+      session.activityPhase === "running-tool" ||
+      session.activityPhase === "thinking" ||
+      session.state === "active",
+  ).length;
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredSessions = [...scopedSessions]
     .filter((session) => {
       if (harnessFilter !== "all" && session.harness !== harnessFilter) {
+        return false;
+      }
+      if (statusFilter === "waiting" && session.activityPhase !== "waiting-input") {
+        return false;
+      }
+      if (
+        statusFilter === "active" &&
+        session.activityPhase !== "running-tool" &&
+        session.activityPhase !== "thinking" &&
+        session.state !== "active"
+      ) {
         return false;
       }
       if (normalizedQuery === "") {
@@ -1020,6 +1073,33 @@ export function RadarView({
               Antigravity
             </button>
           </div>
+
+          <div className="filter-bar">
+            <button
+              type="button"
+              aria-pressed={statusFilter === "all"}
+              className={statusFilter === "all" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setStatusFilter("all")}
+            >
+              All phases
+            </button>
+            <button
+              type="button"
+              aria-pressed={statusFilter === "waiting"}
+              className={statusFilter === "waiting" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setStatusFilter("waiting")}
+            >
+              Waiting ({waitingCount})
+            </button>
+            <button
+              type="button"
+              aria-pressed={statusFilter === "active"}
+              className={statusFilter === "active" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setStatusFilter("active")}
+            >
+              Running / Active ({activePhaseCount})
+            </button>
+          </div>
         </div>
 
         <div className="master-pane-list" role="listbox" aria-label="Agent sessions">
@@ -1046,9 +1126,9 @@ export function RadarView({
                   <div className="master-item-top">
                     <span className="master-item-left-meta">
                       <span className={`status-dot status-dot-${sessionDotTone(session)}`} />
-                      <span className="code-chip">{formatHarnessChip(session)}</span>
+                      <span className="code-chip">{formatCompactHarnessChip(session)}</span>
                       {session.matchedRepo ? (
-                        <span>{session.matchedRepo}</span>
+                        <span className="master-item-repo-label">{session.matchedRepo}</span>
                       ) : (
                         <span>{session.shortId}</span>
                       )}
@@ -1101,7 +1181,19 @@ export function RadarView({
                     <span className="code-chip">{formatHarnessChip(activeSession)}</span>
                     <span className="code-chip">{activeSession.shortId}</span>
                     {activeSession.matchedRepo ? (
-                      <span className="code-chip">{activeSession.matchedRepo}</span>
+                      activeSession.cwd && activeSession.belongsToWorkspace && onOpenRepoPath ? (
+                        <Tooltip content="Open repository diff in Repos & Worktrees">
+                          <button
+                            type="button"
+                            className="code-chip chip-btn"
+                            onClick={() => onOpenRepoPath(activeSession.cwd)}
+                          >
+                            {activeSession.matchedRepo} ↗
+                          </button>
+                        </Tooltip>
+                      ) : (
+                        <span className="code-chip">{activeSession.matchedRepo}</span>
+                      )
                     ) : null}
                     {activePhase ? (
                       <Tooltip content={activePhase.tooltip}>

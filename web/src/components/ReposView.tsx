@@ -3,9 +3,11 @@ import type { CockpitClient } from "../api/client";
 import { gitStatusBadge, splitFilePath } from "../domain/gitStatusBadge";
 import { useResizableWidth } from "../domain/useResizableWidth";
 import type {
+  AgentSession,
   AsyncState,
   FileDiffPreview,
   OpenTerminalInput,
+  RadarSnapshot,
   RepoStatus,
   WorkingTreeInspection,
   WorktreeStatus,
@@ -17,14 +19,43 @@ import { Tooltip } from "./Tooltip";
 
 interface ReposViewProps {
   readonly repos: readonly RepoStatus[];
+  readonly radar?: RadarSnapshot | null;
   readonly client: CockpitClient;
   readonly fetchingRepo: string | null;
+  readonly selectedPath?: string | null;
+  readonly onSelectPath?: (path: string) => void;
   readonly masterWidth?: number;
   readonly masterResizeHandle?: ReactNode;
   readonly onOpenEditor: (targetPath: string) => void;
   readonly onOpenTerminal: (input: OpenTerminalInput) => void;
   readonly onGitFetch: (repoName: string) => void;
   readonly onRemoveWorktree: (repoName: string, worktreePath: string) => void;
+  readonly onInspectSession?: (sessionId: string) => void;
+}
+
+function normalizePathKey(rawPath: string): string {
+  return rawPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function findPathSessions(
+  targetPath: string,
+  repoName: string,
+  isPrimaryRepo: boolean,
+  radar: RadarSnapshot | null | undefined,
+): readonly AgentSession[] {
+  if (!radar) {
+    return [];
+  }
+  const normTarget = normalizePathKey(targetPath);
+  return radar.sessions.filter((session) => {
+    if (session.state !== "active" && session.state !== "expiring") {
+      return false;
+    }
+    if (normalizePathKey(session.cwd) === normTarget) {
+      return true;
+    }
+    return isPrimaryRepo && session.belongsToWorkspace && session.matchedRepo === repoName && session.cwd === "";
+  });
 }
 
 interface RepoTargetSelection {
@@ -76,23 +107,35 @@ function worktreeSafetyLabel(worktree: WorktreeStatus): string {
 
 export function ReposView({
   repos,
+  radar,
   client,
   fetchingRepo,
+  selectedPath: controlledSelectedPath,
+  onSelectPath,
   masterWidth,
   masterResizeHandle,
   onOpenEditor,
   onOpenTerminal,
   onGitFetch,
   onRemoveWorktree,
+  onInspectSession,
 }: ReposViewProps): ReactNode {
   const [filterMode, setFilterMode] = useState<"all" | "attention">("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [expandedPoolRepos, setExpandedPoolRepos] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [internalSelectedPath, setInternalSelectedPath] = useState<string | null>(null);
   const [pendingRemovePath, setPendingRemovePath] = useState<string | null>(null);
   const [showFilesSidebar, setShowFilesSidebar] = useState<boolean>(true);
   const diffSidebarResize = useResizableWidth("home-cockpit-diff-sidebar-width", 200, 150, 420);
+
+  const selectedPath =
+    controlledSelectedPath !== undefined ? controlledSelectedPath : internalSelectedPath;
+  const selectTargetPath = (nextPath: string): void => {
+    setInternalSelectedPath(nextPath);
+    onSelectPath?.(nextPath);
+  };
 
   const [inspectState, setInspectState] = useState<AsyncState<WorkingTreeInspection>>({
     status: "loading",
@@ -104,7 +147,25 @@ export function ReposView({
 
   const sortedRepos = useMemo(() => [...repos].sort(compareRepos), [repos]);
   const attentionRepos = sortedRepos.filter(repoNeedsAttention);
-  const visibleRepos = filterMode === "attention" ? attentionRepos : sortedRepos;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const baseRepos = filterMode === "attention" ? attentionRepos : sortedRepos;
+  const visibleRepos =
+    normalizedQuery === ""
+      ? baseRepos
+      : baseRepos.filter((repo) => {
+          if (
+            repo.name.toLowerCase().includes(normalizedQuery) ||
+            repo.scope.toLowerCase().includes(normalizedQuery) ||
+            repo.branch.toLowerCase().includes(normalizedQuery)
+          ) {
+            return true;
+          }
+          return repo.worktrees.some(
+            (wt) =>
+              wt.branch.toLowerCase().includes(normalizedQuery) ||
+              wt.path.toLowerCase().includes(normalizedQuery),
+          );
+        });
 
   const allTargets = useMemo(() => {
     const targets: RepoTargetSelection[] = [];
@@ -233,24 +294,35 @@ export function ReposView({
           </div>
 
           {repos.length > 0 ? (
-            <div className="filter-bar">
-              <button
-                type="button"
-                aria-pressed={filterMode === "all"}
-                className={filterMode === "all" ? "btn btn-primary" : "btn"}
-                onClick={() => setFilterMode("all")}
-              >
-                All repos ({repos.length})
-              </button>
-              <button
-                type="button"
-                aria-pressed={filterMode === "attention"}
-                className={filterMode === "attention" ? "btn btn-primary" : "btn"}
-                onClick={() => setFilterMode("attention")}
-              >
-                Needs attention ({attentionRepos.length})
-              </button>
-            </div>
+            <>
+              <input
+                type="search"
+                data-cockpit-search="true"
+                aria-label="Filter repositories"
+                className="input-control"
+                placeholder="Filter repo, branch, worktree..."
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+              <div className="filter-bar">
+                <button
+                  type="button"
+                  aria-pressed={filterMode === "all"}
+                  className={filterMode === "all" ? "btn btn-primary" : "btn"}
+                  onClick={() => setFilterMode("all")}
+                >
+                  All repos ({repos.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={filterMode === "attention"}
+                  className={filterMode === "attention" ? "btn btn-primary" : "btn"}
+                  onClick={() => setFilterMode("attention")}
+                >
+                  Needs attention ({attentionRepos.length})
+                </button>
+              </div>
+            </>
           ) : null}
         </div>
 
@@ -299,7 +371,7 @@ export function ReposView({
                     }
                     onClick={() => {
                       setPendingRemovePath(null);
-                      setSelectedPath(repo.path);
+                      selectTargetPath(repo.path);
                     }}
                   >
                     <div className="master-item-top">
@@ -343,7 +415,7 @@ export function ReposView({
                         }
                         onClick={() => {
                           setPendingRemovePath(null);
-                          setSelectedPath(worktree.path);
+                          selectTargetPath(worktree.path);
                         }}
                       >
                         <div className="master-item-top">
@@ -353,6 +425,25 @@ export function ReposView({
                           </span>
                           <span>{worktreeSafetyLabel(worktree)}</span>
                         </div>
+                        {findPathSessions(worktree.path, repo.name, false, radar).length > 0 ? (
+                          <div className="ticket-agent-pill-row">
+                            {findPathSessions(worktree.path, repo.name, false, radar)
+                              .slice(0, 1)
+                              .map((session) => (
+                                <span
+                                  key={session.sessionId}
+                                  className={
+                                    session.state === "active"
+                                      ? "ticket-agent-pill ticket-agent-pill-active"
+                                      : "ticket-agent-pill"
+                                  }
+                                >
+                                  <span className="live-dot" aria-hidden="true" />
+                                  {session.harness} · {session.activityPhase || session.state}
+                                </span>
+                              ))}
+                          </div>
+                        ) : null}
                         <p className="master-item-snippet">{worktree.path}</p>
                       </button>
                     );
@@ -418,6 +509,28 @@ export function ReposView({
                     <Tooltip content="Working directory on disk">
                       <span className="code-chip">{activeTarget.path}</span>
                     </Tooltip>
+                    {onInspectSession
+                      ? findPathSessions(
+                          activeTarget.path,
+                          activeTarget.repo.name,
+                          activeTarget.kind === "repo",
+                          radar,
+                        ).map((session) => (
+                          <button
+                            key={session.sessionId}
+                            type="button"
+                            className={
+                              session.state === "active"
+                                ? "ticket-agent-pill ticket-agent-pill-active chip-btn"
+                                : "ticket-agent-pill chip-btn"
+                            }
+                            onClick={() => onInspectSession(session.sessionId)}
+                          >
+                            <span className="live-dot" aria-hidden="true" />
+                            {session.harness} · {session.title} →
+                          </button>
+                        ))
+                      : null}
                   </div>
                   <h3 className="detail-title">{activeTarget.label}</h3>
                   {activeTarget.repo.scope ? (
@@ -463,7 +576,7 @@ export function ReposView({
                             const targetRepoName = activeTarget.repo.name;
                             const targetPath = activeTarget.path;
                             setPendingRemovePath(null);
-                            setSelectedPath(activeTarget.repo.path);
+                            selectTargetPath(activeTarget.repo.path);
                             onRemoveWorktree(targetRepoName, targetPath);
                           }}
                         >

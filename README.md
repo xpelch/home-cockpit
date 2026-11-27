@@ -18,12 +18,12 @@ Compiles to a single dependency-free binary (embedded React SPA + Go stdlib back
   - Browser desktop notifications + live tab title attention counter (`Alerts` toggle) whenever a workspace agent waits for your input or prompt cache drops under 5 minutes.
   - Honest App vs. CLI compaction handling (one-click CLI compaction, copyable `/compact` command for Antigravity App desktop sessions).
   - One-click **Resume in Terminal**, copy resume command, open in **VS Code**, and bidirectional Ticket ↔ Session linking.
-- **Cost, Tokens & Cache Telemetry (`7`)**: Aggregates multi-day spend estimates (`$`), prompt-cache savings, cache hit rates, daily stacked spend charts, per-harness/model breakdowns, and top sessions across 1d / 7d / 14d / 30d windows (`GET /api/radar/telemetry`).
+- **Cost, Tokens & Cache Telemetry (`5`)**: Aggregates multi-day spend estimates (`$`), prompt-cache savings, cache hit rates, daily stacked spend charts, per-harness/model breakdowns, and top sessions across 1d / 7d / 14d / 30d windows (`GET /api/radar/telemetry`).
 - **Full Ticket Workspace & Syntax Highlighting**: Click any ticket or dirty repository count to inspect live `git status`, commits ahead/behind, syntax-highlighted per-file unified diffs (`/api/git/inspect`), optional `gh`/`glab` PR/MR checks and review comments (`/api/pr/details`), linked agent sessions, and full GitHub-Flavored Markdown previews with syntax-highlighted fenced code blocks and XSS-safe sanitization.
 - **Command Palette (`Ctrl+K` / `Cmd+K`)**: Instant keyboard navigation across agents, tickets, repositories, notes, workspaces, and global actions.
 - **+ New Lane (`n`)**: Creates `tickets/<KEY>/state.md`, adds an isolated sibling git worktree on a validated feature branch (protecting `main`, `master`, `dev`, release, and production branches), and launches a terminal with Claude Code, Codex, Antigravity, or a plain shell inside the new worktree.
 - **1-Click Safe Sweep**: Groups merged PR tickets (`gh`/`glab`), merged remote origin branches (with protected-branch guards), auto-resume noise, sweepable agent sessions, and clean merged worktrees (strictly protecting detached pool slots and dirty trees) for reversible archiving and cleanup.
-- **Workbench UX**: Full-viewport resizable panes, native OS folder picker (Windows / macOS / Linux), persistent multi-home-repo switcher (`workspaces.json` + sibling auto-discovery), Light & Dark Ledger themes, URL query sync, and keyboard shortcuts (`Ctrl+K`, `1`–`7`, `/`, `r`, `n`, `?`, `Esc`).
+- **Workbench UX**: Persistent breadcrumb & live attention context bar, sequential `1`–`7` tab shortcuts, `j`/`k` list navigation, full-viewport resizable panes, native OS folder picker (Windows / macOS / Linux), persistent multi-home-repo switcher (`workspaces.json` + sibling auto-discovery), Light & Dark Ledger themes, URL query sync, and keyboard shortcuts (`Ctrl+K`, `1`–`7`, `j`/`k`, `/`, `r`, `n`, `?`, `Esc`).
 
 ## Quickstart
 

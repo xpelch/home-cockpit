@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createCockpitClient, type CockpitClient } from "./api/client";
 import { parseRadarSnapshot } from "./api/schema";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
+import { ContextBar } from "./components/ContextBar";
 import { DetailDrawer, type DrawerSelection } from "./components/DetailDrawer";
 import { Header, type ColorTheme } from "./components/Header";
 import { NeedsYouView } from "./components/NeedsYouView";
 import { NewLaneModal } from "./components/NewLaneModal";
 import { NotesArchiveView } from "./components/NotesArchiveView";
-import { RadarView, type RadarViewMode } from "./components/RadarView";
+import { RadarView, type RadarStatusFilter, type RadarViewMode } from "./components/RadarView";
 import { ReposView } from "./components/ReposView";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { SweepView } from "./components/SweepView";
@@ -80,11 +81,11 @@ function isEditableElement(target: EventTarget | null): boolean {
 const tabByShortcutKey: Readonly<Record<string, ActiveTab>> = {
   "1": "needs-you",
   "2": "radar",
-  "3": "sweep",
-  "4": "tickets",
-  "5": "repos",
-  "6": "archive",
-  "7": "telemetry",
+  "3": "tickets",
+  "4": "repos",
+  "5": "telemetry",
+  "6": "sweep",
+  "7": "archive",
 };
 
 export function App({ client: injectedClient }: AppProps): ReactNode {
@@ -117,6 +118,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const [steeringSessionId, setSteeringSessionId] = useState<string | null>(null);
   const [selectedRadarSessionId, setSelectedRadarSessionId] = useState<string | null>(null);
   const [radarViewMode, setRadarViewMode] = useState<RadarViewMode>("sessions");
+  const [radarStatusFilter, setRadarStatusFilter] = useState<RadarStatusFilter>("all");
+  const [selectedRepoPath, setSelectedRepoPath] = useState<string | null>(null);
   const [telemetryDays, setTelemetryDays] = useState<number>(7);
   const [telemetryState, setTelemetryState] = useState<AsyncState<TelemetrySnapshot> | null>(
     null,
@@ -172,7 +175,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const loadTelemetry = useCallback(
     async (days: number, refresh: boolean): Promise<void> => {
       setTelemetryState((current) =>
-        current && current.status === "success" && !refresh
+        current && current.status === "success" && current.data.days === days && !refresh
           ? current
           : { status: "loading" },
       );
@@ -385,6 +388,37 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         event.preventDefault();
         handleRefreshAll();
         return;
+      }
+
+      if (
+        !showCommandPalette &&
+        !showShortcutsHelp &&
+        !showNewLaneModal &&
+        !drawerSelection &&
+        (event.key === "j" || event.key === "J" || event.key === "k" || event.key === "K")
+      ) {
+        const options = Array.from(
+          document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]'),
+        );
+        if (options.length > 0) {
+          event.preventDefault();
+          const currentIndex = options.findIndex(
+            (element) => element.getAttribute("aria-selected") === "true",
+          );
+          const delta = event.key === "j" || event.key === "J" ? 1 : -1;
+          const nextIndex =
+            currentIndex < 0
+              ? 0
+              : (currentIndex + delta + options.length) % options.length;
+          const nextOption = options[nextIndex];
+          if (nextOption) {
+            nextOption.click();
+            if (typeof nextOption.scrollIntoView === "function") {
+              nextOption.scrollIntoView({ block: "nearest" });
+            }
+          }
+          return;
+        }
       }
 
       if (event.key === "/") {
@@ -793,6 +827,17 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           setSelectedTicketKey(null);
         }}
         onSaveDecision={(input) => void handleSaveDecision(input)}
+        onInspectSession={(sessionId) => {
+          setSelectedRadarSessionId(sessionId);
+          setRadarViewMode("sessions");
+          setRadarStatusFilter("all");
+          setActiveTab("radar");
+        }}
+        onOpenRepoPath={(targetPath) => {
+          setSelectedTicketKey(null);
+          setSelectedRepoPath(targetPath);
+          setActiveTab("repos");
+        }}
       />
     );
   };
@@ -865,7 +910,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       category: "Action",
       title: "Open Telemetry & Cost",
       subtitle: "Daily spend, token counts, and prompt-cache savings",
-      shortcut: "7",
+      shortcut: "5",
       onSelect: () => {
         setSelectedTicketKey(null);
         setActiveTab("telemetry");
@@ -939,6 +984,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       keywords: repo.scope,
       onSelect: () => {
         setSelectedTicketKey(null);
+        setSelectedRepoPath(repo.path);
         setActiveTab("repos");
       },
     });
@@ -967,6 +1013,68 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     }
   }
 
+  const workspaceSessions = (radar?.sessions ?? []).filter(
+    (session) => session.belongsToWorkspace,
+  );
+  const waitingAgentsCount = workspaceSessions.filter(
+    (session) => session.activityPhase === "waiting-input",
+  ).length;
+  const runningAgentsCount = workspaceSessions.filter(
+    (session) =>
+      session.activityPhase === "running-tool" ||
+      session.activityPhase === "thinking",
+  ).length;
+  const attentionSummary = computeAttentionSummary(radar, snapshotData.workspace.name);
+
+  const sectionLabels: Readonly<Record<ActiveTab, string>> = {
+    "needs-you": "Needs You",
+    radar: "Agents",
+    tickets: "All Tickets",
+    repos: "Repos & Worktrees",
+    telemetry: "Telemetry & Cost",
+    sweep: "Sweep",
+    archive: "Notes & Archive",
+  };
+
+  let breadcrumbDetail: string | null = null;
+  let clearBreadcrumbDetail: (() => void) | undefined;
+  if (activeTab === "needs-you" && selectedTicketKey) {
+    breadcrumbDetail = selectedTicketKey;
+    clearBreadcrumbDetail = () => setSelectedTicketKey(null);
+  } else if (activeTab === "tickets" && selectedTicketKey) {
+    breadcrumbDetail = selectedTicketKey;
+    clearBreadcrumbDetail = () => setSelectedTicketKey(null);
+  } else if (activeTab === "radar") {
+    if (radarViewMode === "fleet") {
+      breadcrumbDetail = "Fleet Board";
+      clearBreadcrumbDetail = () => setRadarViewMode("sessions");
+    } else if (selectedRadarSessionId) {
+      const foundSession = radar?.sessions.find(
+        (session) => session.sessionId === selectedRadarSessionId,
+      );
+      if (foundSession) {
+        breadcrumbDetail = foundSession.title;
+        clearBreadcrumbDetail = () => setSelectedRadarSessionId(null);
+      }
+    }
+  } else if (activeTab === "repos" && selectedRepoPath) {
+    const matchedRepo = snapshotData.repos.find((repo) => repo.path === selectedRepoPath);
+    if (matchedRepo) {
+      breadcrumbDetail = matchedRepo.name;
+    } else {
+      const parentRepo = snapshotData.repos.find((repo) =>
+        repo.worktrees.some((wt) => wt.path === selectedRepoPath),
+      );
+      const matchedWt = parentRepo?.worktrees.find((wt) => wt.path === selectedRepoPath);
+      if (parentRepo && matchedWt) {
+        breadcrumbDetail = `${parentRepo.name} · ${matchedWt.branch}`;
+      }
+    }
+    if (breadcrumbDetail) {
+      clearBreadcrumbDetail = () => setSelectedRepoPath(null);
+    }
+  }
+
   return (
     <div
       className="workbench-shell"
@@ -979,6 +1087,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         activeTab={activeTab}
         theme={theme}
         alertsEnabled={alertsEnabled}
+        waitingAgentsCount={waitingAgentsCount}
         isRefreshing={isRefreshing}
         isLiveConnected={isLiveConnected}
         onSelectTab={(tab) => {
@@ -1012,6 +1121,39 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       />
 
       <main className="workbench-main">
+        <ContextBar
+          workspaceName={snapshotData.workspace.name}
+          sectionLabel={sectionLabels[activeTab]}
+          detailLabel={breadcrumbDetail}
+          waitingAgentsCount={waitingAgentsCount}
+          runningAgentsCount={runningAgentsCount}
+          expiringCacheCount={attentionSummary.expiringSoonCount}
+          onGoHome={() => {
+            setSelectedTicketKey(null);
+            setActiveTab("needs-you");
+          }}
+          onClearDetail={clearBreadcrumbDetail}
+          onJumpToWaitingAgents={() => {
+            setSelectedTicketKey(null);
+            setRadarStatusFilter("waiting");
+            setRadarViewMode("sessions");
+            setActiveTab("radar");
+          }}
+          onJumpToActiveAgents={() => {
+            setSelectedTicketKey(null);
+            setRadarStatusFilter("active");
+            setRadarViewMode("sessions");
+            setActiveTab("radar");
+          }}
+          onJumpToExpiringAgents={() => {
+            setSelectedTicketKey(null);
+            setRadarStatusFilter("all");
+            setRadarViewMode("sessions");
+            setActiveTab("radar");
+          }}
+          onOpenCommandPalette={() => setShowCommandPalette(true)}
+        />
+
         {snapshotState.data.prNotice ? (
           <div className="workbench-topbar-notice" role="status">
             PR status notice: {snapshotState.data.prNotice}
@@ -1051,6 +1193,18 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
                 setSelectedTicketKey(null);
                 setActiveTab("tickets");
               }}
+              onInspectSession={(sessionId) => {
+                setSelectedTicketKey(null);
+                setSelectedRadarSessionId(sessionId);
+                setRadarStatusFilter("all");
+                setRadarViewMode("sessions");
+                setActiveTab("radar");
+              }}
+              onOpenFleetBoard={() => {
+                setSelectedTicketKey(null);
+                setRadarViewMode("fleet");
+                setActiveTab("radar");
+              }}
               renderTicketDetail={(ticket) => renderTicketWorkspace(ticket, false)}
             />
           ) : activeTab === "radar" ? (
@@ -1065,6 +1219,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onSelectSessionId={setSelectedRadarSessionId}
               viewMode={radarViewMode}
               onViewModeChange={setRadarViewMode}
+              statusFilter={radarStatusFilter}
+              onStatusFilterChange={setRadarStatusFilter}
               compactingSessionId={compactingSessionId}
               steeringSessionId={steeringSessionId}
               isLiveConnected={isLiveConnected}
@@ -1077,6 +1233,10 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onOpenTicket={(ticketKey) => {
                 setSelectedTicketKey(ticketKey);
                 setActiveTab("tickets");
+              }}
+              onOpenRepoPath={(targetPath) => {
+                setSelectedRepoPath(targetPath);
+                setActiveTab("repos");
               }}
               onCompactSession={(session) => void handleCompactSession(session)}
               onSteerSession={(session, prompt) =>
@@ -1138,8 +1298,11 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           ) : activeTab === "repos" ? (
             <ReposView
               repos={snapshotState.data.repos}
+              radar={radar}
               client={client}
               fetchingRepo={fetchingRepo}
+              selectedPath={selectedRepoPath}
+              onSelectPath={setSelectedRepoPath}
               masterWidth={masterResize.width}
               masterResizeHandle={masterResizeHandle}
               onOpenEditor={(path) => void handleOpenEditor(path)}
@@ -1148,6 +1311,12 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onRemoveWorktree={(repoName, wtPath) =>
                 void handleRemoveWorktree(repoName, wtPath)
               }
+              onInspectSession={(sessionId) => {
+                setSelectedRadarSessionId(sessionId);
+                setRadarStatusFilter("all");
+                setRadarViewMode("sessions");
+                setActiveTab("radar");
+              }}
             />
           ) : (
             <NotesArchiveView
@@ -1229,7 +1398,9 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               <div><kbd>Ctrl</kbd> + <kbd>K</kbd></div>
               <div>Open Command Palette</div>
               <div><kbd>1</kbd> – <kbd>7</kbd></div>
-              <div>Switch primary views</div>
+              <div>Switch views (Needs You → Archive)</div>
+              <div><kbd>j</kbd> / <kbd>k</kbd></div>
+              <div>Next / previous item in active list</div>
               <div><kbd>/</kbd></div>
               <div>Focus search (or jump to All Tickets)</div>
               <div><kbd>r</kbd></div>
