@@ -5,6 +5,45 @@ import { highlightLine, normalizeLanguage } from "../domain/syntaxHighlight";
 
 interface MarkdownPreviewProps {
   readonly content: string;
+  readonly stripLeadingHeading?: string;
+}
+
+function normalizeHeadingText(text: string): string {
+  return text
+    .replace(/[`*_~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+export function stripDuplicateLeadingHeading(content: string, title?: string): string {
+  const normalizedTitle = title ? normalizeHeadingText(title) : "";
+  if (!normalizedTitle) {
+    return content;
+  }
+
+  const lines = content.split(/\r?\n/);
+  const firstNonEmptyIdx = lines.findIndex((line) => line.trim() !== "");
+  if (firstNonEmptyIdx < 0) {
+    return content;
+  }
+
+  const firstLine = lines[firstNonEmptyIdx] ?? "";
+  const match = /^#\s+(.+?)\s*#*$/.exec(firstLine.trim());
+  if (!match) {
+    return content;
+  }
+
+  const headingText = normalizeHeadingText(match[1] ?? "");
+  if (headingText !== normalizedTitle) {
+    return content;
+  }
+
+  let nextIdx = firstNonEmptyIdx + 1;
+  while (nextIdx < lines.length && (lines[nextIdx] ?? "").trim() === "") {
+    nextIdx++;
+  }
+  return [...lines.slice(0, firstNonEmptyIdx), ...lines.slice(nextIdx)].join("\n");
 }
 
 const gfmPlugins = [remarkGfm];
@@ -180,7 +219,8 @@ export function InlineMarkdown({ text }: { readonly text: string }): ReactNode {
   return <>{renderInlineSpans(sanitizeTruncatedSnippet(text), "inline")}</>;
 }
 
-export function MarkdownPreview({ content }: MarkdownPreviewProps): ReactNode {
+export function MarkdownPreview({ content, stripLeadingHeading }: MarkdownPreviewProps): ReactNode {
+  const renderedContent = stripDuplicateLeadingHeading(content, stripLeadingHeading);
   return (
     <div className="markdown-preview">
       <ReactMarkdown
@@ -188,7 +228,7 @@ export function MarkdownPreview({ content }: MarkdownPreviewProps): ReactNode {
         urlTransform={safeMarkdownUrl}
         components={markdownComponents}
       >
-        {content}
+        {renderedContent}
       </ReactMarkdown>
     </div>
   );

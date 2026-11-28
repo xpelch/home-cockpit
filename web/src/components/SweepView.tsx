@@ -76,7 +76,7 @@ export function SweepView({
   onRefreshSessions,
 }: SweepViewProps): ReactNode {
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(
-    () => new Set(collectDefaultKeys(partition)),
+    () => new Set(),
   );
   const [deleteRemoteWithWorktree, setDeleteRemoteWithWorktree] = useState<boolean>(false);
   const [sessionScope, setSessionScope] = useState<"workspace" | "all">("workspace");
@@ -676,28 +676,30 @@ export function SweepView({
 
         <div className="sweep-controls-stack">
           <div className="filter-bar" style={{ marginBottom: 0 }}>
-            <button
-              type="button"
-              aria-pressed={sessionScope === "workspace"}
-              className={sessionScope === "workspace" ? "btn btn-primary" : "btn"}
-              onClick={() => {
-                setSessionScope("workspace");
-                setSessionVisibleLimit(initialSessionLimit);
-              }}
-            >
-              This workspace ({allSessions.filter((session) => session.belongsToWorkspace).length})
-            </button>
-            <button
-              type="button"
-              aria-pressed={sessionScope === "all"}
-              className={sessionScope === "all" ? "btn btn-primary" : "btn"}
-              onClick={() => {
-                setSessionScope("all");
-                setSessionVisibleLimit(initialSessionLimit);
-              }}
-            >
-              All machine sessions ({allSessions.length})
-            </button>
+            <div className="segmented-group" role="group" aria-label="Session scope">
+              <button
+                type="button"
+                aria-pressed={sessionScope === "workspace"}
+                className={sessionScope === "workspace" ? "btn btn-choice-active" : "btn"}
+                onClick={() => {
+                  setSessionScope("workspace");
+                  setSessionVisibleLimit(initialSessionLimit);
+                }}
+              >
+                This workspace ({allSessions.filter((session) => session.belongsToWorkspace).length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={sessionScope === "all"}
+                className={sessionScope === "all" ? "btn btn-choice-active" : "btn"}
+                onClick={() => {
+                  setSessionScope("all");
+                  setSessionVisibleLimit(initialSessionLimit);
+                }}
+              >
+                All machine sessions ({allSessions.length})
+              </button>
+            </div>
             <input
               type="search"
               aria-label="Filter sweep sessions"
@@ -715,22 +717,24 @@ export function SweepView({
           </div>
 
           <div className="filter-bar" style={{ marginBottom: 0 }}>
-            <button
-              type="button"
-              aria-pressed={sessionMode === "archive"}
-              className={sessionMode === "archive" ? "btn btn-choice-active" : "btn"}
-              onClick={() => setSessionMode("archive")}
-            >
-              Archive (reversible)
-            </button>
-            <button
-              type="button"
-              aria-pressed={sessionMode === "delete"}
-              className={sessionMode === "delete" ? "btn btn-danger-solid" : "btn btn-danger"}
-              onClick={() => setSessionMode("delete")}
-            >
-              Delete permanently
-            </button>
+            <div className="segmented-group" role="group" aria-label="Session sweep mode">
+              <button
+                type="button"
+                aria-pressed={sessionMode === "archive"}
+                className={sessionMode === "archive" ? "btn btn-choice-active" : "btn"}
+                onClick={() => setSessionMode("archive")}
+              >
+                Archive (reversible)
+              </button>
+              <button
+                type="button"
+                aria-pressed={sessionMode === "delete"}
+                className={sessionMode === "delete" ? "btn btn-danger-solid" : "btn btn-danger"}
+                onClick={() => setSessionMode("delete")}
+              >
+                Delete permanently
+              </button>
+            </div>
             <button
               type="button"
               className="btn"

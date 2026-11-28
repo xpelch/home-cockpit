@@ -606,6 +606,10 @@ describe("App", () => {
     expect(await screen.findByText("Old stale lane")).toBeVisible();
     expect(screen.getByText("origin/feat/traced-portraits")).toBeVisible();
 
+    expect(screen.getByRole("button", { name: /Sweep Selected \(0\)/i })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /^Select safe defaults$/i }));
+    expect(screen.getByRole("button", { name: /Sweep Selected \(3\)/i })).toBeVisible();
+
     await user.click(screen.getByRole("button", { name: /Select all remote \(1\)/i }));
     expect(screen.getByRole("button", { name: /Sweep Selected \(4\)/i })).toBeVisible();
 

@@ -2,8 +2,27 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import type { CockpitClient } from "../api/client";
 import { filterNotes } from "../domain/filters";
 import type { ArchivedItem, AsyncState, FilePreview, Note } from "../domain/types";
-import { MarkdownPreview } from "./MarkdownPreview";
+import { InlineMarkdown, MarkdownPreview } from "./MarkdownPreview";
 import { Tooltip } from "./Tooltip";
+
+type NotesArchiveFilter = "all" | "notes" | "archive";
+
+function formatNoteSlug(filename: string, date: string): string {
+  if (date && filename.startsWith(`${date}-`)) {
+    return filename.slice(date.length + 1);
+  }
+  return filename.replace(/^\d{4}-\d{2}-\d{2}-/, "");
+}
+
+function matchesArchiveQuery(item: ArchivedItem, normalizedQuery: string): boolean {
+  if (normalizedQuery === "") {
+    return true;
+  }
+  return [item.id, item.title, item.kind, item.relativePath]
+    .join(" ")
+    .toLowerCase()
+    .includes(normalizedQuery);
+}
 
 interface NotesArchiveViewProps {
   readonly notes: readonly Note[];
@@ -28,7 +47,10 @@ export function NotesArchiveView({
   onOpenEditor,
   onRestoreItem,
 }: NotesArchiveViewProps): ReactNode {
+  const [filterMode, setFilterMode] = useState<NotesArchiveFilter>("all");
   const filteredNotes = filterNotes(notes, searchQuery);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredArchive = archive.filter((item) => matchesArchiveQuery(item, normalizedQuery));
   const [selectedNotePath, setSelectedNotePath] = useState<string | null>(null);
   const [noteState, setNoteState] = useState<AsyncState<FilePreview>>({
     status: "loading",
@@ -73,6 +95,9 @@ export function NotesArchiveView({
     ? { "--master-width": `${masterWidth}px` }
     : undefined;
 
+  const showNotesSection = filterMode !== "archive";
+  const showArchiveSection = filterMode !== "notes";
+
   return (
     <div className="split-workspace" style={splitStyle}>
       <div className="master-pane">
@@ -82,88 +107,137 @@ export function NotesArchiveView({
               Notes &amp; Archive
             </h2>
             <span className="ledger-row-note" style={{ margin: 0 }}>
-              {filteredNotes.length} notes · {archive.length} archived
+              {filteredNotes.length} notes · {filteredArchive.length} archived
             </span>
           </div>
 
           <input
             type="search"
             data-cockpit-search="true"
-            aria-label="Filter notes"
+            aria-label="Filter notes and archive"
             className="input-control"
-            placeholder="Filter notes..."
+            placeholder="Filter notes and archive..."
             value={searchQuery}
             onChange={(event) => onSearchChange(event.target.value)}
           />
+
+          <div
+            className="segmented-group notes-filter-bar"
+            role="group"
+            aria-label="Notes and archive filter"
+          >
+            <button
+              type="button"
+              aria-pressed={filterMode === "all"}
+              className={filterMode === "all" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setFilterMode("all")}
+            >
+              All ({filteredNotes.length + filteredArchive.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={filterMode === "notes"}
+              className={filterMode === "notes" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setFilterMode("notes")}
+            >
+              Notes ({filteredNotes.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={filterMode === "archive"}
+              className={filterMode === "archive" ? "btn btn-choice-active" : "btn"}
+              onClick={() => setFilterMode("archive")}
+            >
+              Archive ({filteredArchive.length})
+            </button>
+          </div>
         </div>
 
         <div className="master-pane-list">
-          <div className="section-heading" style={{ margin: "6px 6px 4px" }}>
-            <span>Notes · notes/</span>
-            <span>{filteredNotes.length}</span>
-          </div>
+          {showNotesSection ? (
+            <>
+              <div className="section-heading" style={{ margin: "6px 6px 4px" }}>
+                <span>Notes · notes/</span>
+                <span>{filteredNotes.length}</span>
+              </div>
 
-          {filteredNotes.length === 0 ? (
-            <p className="ledger-row-note" style={{ padding: "8px 10px" }}>
-              No matching notes.
-            </p>
-          ) : (
-            filteredNotes.map((note) => {
-              const isSelected = activeNote?.relativePath === note.relativePath;
-              return (
-                <button
-                  key={note.filename}
-                  type="button"
-                  className={
-                    isSelected ? "master-item master-item-active" : "master-item"
-                  }
-                  onClick={() => setSelectedNotePath(note.relativePath)}
-                >
-                  <div className="master-item-top">
-                    <span className="code-chip">{note.filename}</span>
-                    <span>{note.date}</span>
-                  </div>
-                  <div className="master-item-title">{note.title}</div>
-                  {note.summary ? (
-                    <p className="master-item-snippet">{note.summary}</p>
-                  ) : null}
-                </button>
-              );
-            })
-          )}
+              {filteredNotes.length === 0 ? (
+                <p className="ledger-row-note" style={{ padding: "8px 10px" }}>
+                  No matching notes.
+                </p>
+              ) : (
+                filteredNotes.map((note) => {
+                  const isSelected = activeNote?.relativePath === note.relativePath;
+                  const slug = formatNoteSlug(note.filename, note.date);
+                  return (
+                    <button
+                      key={note.filename}
+                      type="button"
+                      className={
+                        isSelected ? "master-item master-item-active" : "master-item"
+                      }
+                      onClick={() => setSelectedNotePath(note.relativePath)}
+                    >
+                      <div className="master-item-top">
+                        <div className="master-item-title" style={{ marginTop: 0, flex: "1 1 auto", minWidth: 0 }}>
+                          {note.title}
+                        </div>
+                        {note.date ? <span className="note-card-date">{note.date}</span> : null}
+                      </div>
+                      <span className="code-chip note-slug-chip" title={note.filename}>
+                        {slug}
+                      </span>
+                      {note.summary ? (
+                        <p className="master-item-snippet">
+                          <InlineMarkdown text={note.summary} />
+                        </p>
+                      ) : null}
+                    </button>
+                  );
+                })
+              )}
+            </>
+          ) : null}
 
-          <div className="section-heading" style={{ margin: "16px 6px 6px" }}>
-            <span>Archive (reversible)</span>
-            <span>{archive.length}</span>
-          </div>
+          {showArchiveSection ? (
+            <>
+              <div
+                className="section-heading"
+                style={{ margin: showNotesSection ? "16px 6px 6px" : "6px 6px 6px" }}
+              >
+                <span>Archive (reversible)</span>
+                <span>{filteredArchive.length}</span>
+              </div>
 
-          {archive.length === 0 ? (
-            <p className="ledger-row-note" style={{ padding: "8px 10px" }}>
-              No archived items yet.
-            </p>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              {archive.map((item) => (
-                <div key={`${item.kind}:${item.id}`} className="ledger-row" style={{ padding: "8px 10px" }}>
-                  <div style={{ minWidth: 0, flex: "1 1 160px" }}>
-                    <div className="master-item-top">
-                      <Tooltip content="Stored reversibly in archive/. Click Restore to move it back.">
-                        <span className="stamp stamp-other">{item.kind}</span>
-                      </Tooltip>
-                      <span className="code-chip">{item.id}</span>
+              {filteredArchive.length === 0 ? (
+                <p className="ledger-row-note" style={{ padding: "8px 10px" }}>
+                  {archive.length === 0 ? "No archived items yet." : "No matching archived items."}
+                </p>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  {filteredArchive.map((item) => (
+                    <div key={`${item.kind}:${item.id}`} className="ledger-row archive-master-row">
+                      <div style={{ minWidth: 0, flex: "1 1 140px", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <Tooltip content="Stored reversibly in archive/. Click Restore to move it back.">
+                          <span className="stamp stamp-other">{item.kind}</span>
+                        </Tooltip>
+                        <span className="code-chip archive-id-chip" title={item.id}>
+                          {item.id}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => onRestoreItem(item.kind, item.id)}
+                      >
+                        Restore
+                      </button>
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => onRestoreItem(item.kind, item.id)}
-                  >
-                    Restore
-                  </button>
+                  ))}
                 </div>
-              ))}
-            </div>
-          )}
+              )}
+            </>
+          ) : null}
         </div>
       </div>
 
@@ -207,7 +281,10 @@ export function NotesArchiveView({
                 {noteState.message}
               </p>
             ) : (
-              <MarkdownPreview content={noteState.data.content} />
+              <MarkdownPreview
+                content={noteState.data.content}
+                stripLeadingHeading={activeNote.title}
+              />
             )}
           </div>
         )}

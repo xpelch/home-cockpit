@@ -122,4 +122,20 @@ describe("InlineMarkdown", () => {
     );
     expect(container).toHaveTextContent("plus unclosed");
   });
+
+  it("strips duplicate leading H1 when stripLeadingHeading matches", () => {
+    const markdown = [
+      "# Home Cockpit UI Ideas",
+      "",
+      "## Option 2",
+      "",
+      "Body text.",
+    ].join("\n");
+
+    render(<MarkdownPreview content={markdown} stripLeadingHeading="Home Cockpit UI Ideas" />);
+
+    expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Option 2" })).toBeVisible();
+    expect(screen.getByText("Body text.")).toBeVisible();
+  });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CockpitClient } from "../api/client";
 import { ticketStageTooltip } from "../domain/badgeTooltips";
 import { stageStampTone } from "../domain/filters";
@@ -27,7 +27,7 @@ import type {
 } from "../domain/types";
 import { ActionMenu } from "./ActionMenu";
 import { DiffViewer } from "./DiffViewer";
-import { MarkdownPreview } from "./MarkdownPreview";
+import { InlineMarkdown, MarkdownPreview } from "./MarkdownPreview";
 import { DecisionGroupCard } from "./NeedsYouView";
 import { RadarSessionRow } from "./RadarView";
 import { ResizeHandle } from "./ResizeHandle";
@@ -69,6 +69,22 @@ function checkConclusionTone(conclusion: string): "ok" | "hold" | "new" | "other
   }
 }
 
+function overviewSessionBadge(session: AgentSession): {
+  readonly label: string;
+  readonly toneClass: string;
+} {
+  if (session.activityPhase === "waiting-input") {
+    return { label: "Waiting", toneClass: "stamp-ok" };
+  }
+  if (session.activityPhase === "running-tool") {
+    return { label: session.activeTool || "Running", toneClass: "stamp-new" };
+  }
+  if (session.state === "active" || session.state === "expiring") {
+    return { label: session.state, toneClass: "stamp-new" };
+  }
+  return { label: session.state, toneClass: "stamp-other" };
+}
+
 export function TicketWorkspace({
   ticket,
   decisionGroup,
@@ -95,6 +111,9 @@ export function TicketWorkspace({
   const [docState, setDocState] = useState<AsyncState<FilePreview>>({
     status: "loading",
   });
+  const loadedDocRef = useRef<{ readonly client: CockpitClient; readonly path: string } | null>(
+    null,
+  );
 
   const [inspectState, setInspectState] = useState<AsyncState<WorkingTreeInspection>>({
     status: "loading",
@@ -140,22 +159,38 @@ export function TicketWorkspace({
     [radar, repos, ticket],
   );
 
+  const primaryDocFile = orderedFiles[0];
+
   useEffect(() => {
-    if (subTab !== "docs" || !selectedFile) {
+    const targetDocPath =
+      subTab === "overview"
+        ? (primaryDocFile ?? null)
+        : subTab === "docs"
+          ? selectedFile
+          : null;
+    if (!targetDocPath) {
+      return;
+    }
+    if (
+      loadedDocRef.current?.client === client &&
+      loadedDocRef.current?.path === targetDocPath
+    ) {
       return;
     }
     let cancelled = false;
     setDocState({ status: "loading" });
 
     client
-      .fetchFilePreview(selectedFile)
+      .fetchFilePreview(targetDocPath)
       .then((preview) => {
         if (!cancelled) {
+          loadedDocRef.current = { client, path: targetDocPath };
           setDocState({ status: "success", data: preview });
         }
       })
       .catch((error: unknown) => {
         if (!cancelled) {
+          loadedDocRef.current = null;
           const message = error instanceof Error ? error.message : "Failed to load file";
           setDocState({ status: "error", message });
         }
@@ -164,7 +199,7 @@ export function TicketWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [subTab, selectedFile, client]);
+  }, [subTab, primaryDocFile, selectedFile, client]);
 
   const loadGitDiff = useCallback((): void => {
     if (!gitTargetPath) {
@@ -435,7 +470,7 @@ export function TicketWorkspace({
                   <span>Where it left off</span>
                 </div>
                 <p className="ledger-row-note" style={{ color: "var(--ink)" }}>
-                  {ticket.leftSummary}
+                  <InlineMarkdown text={ticket.leftSummary} />
                 </p>
               </div>
             ) : null}
@@ -448,7 +483,9 @@ export function TicketWorkspace({
                 </div>
                 <ul className="decision-list">
                   {ticket.openBlockers.map((blocker, index) => (
-                    <li key={`${ticket.key}-ws-blk-${index}`}>{blocker}</li>
+                    <li key={`${ticket.key}-ws-blk-${index}`}>
+                      <InlineMarkdown text={blocker} />
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -467,6 +504,190 @@ export function TicketWorkspace({
                   onArchive={() => onArchiveTicket(ticket.key)}
                   onSaveDecision={onSaveDecision}
                 />
+              </div>
+            ) : null}
+
+            {ticket.matchedPr || prHref ? (
+              <div style={{ marginTop: "18px" }}>
+                <div className="section-heading" style={{ marginTop: 0 }}>
+                  <span>Pull request &amp; CI</span>
+                  {ticket.matchedPr ? (
+                    <button
+                      type="button"
+                      className="decision-expand-btn"
+                      onClick={() => setSubTab("pr")}
+                    >
+                      Inspect PR &amp; CI →
+                    </button>
+                  ) : null}
+                </div>
+                <div className="overview-summary-card">
+                  <div className="ledger-row-main">
+                    {ticket.matchedPr ? (
+                      <>
+                        <div className="ledger-row-meta">
+                          <span className="code-chip">#{ticket.matchedPr.number}</span>
+                          <span
+                            className={`stamp ${
+                              matchedPrState === "CLOSED" ? "stamp-other" : "stamp-ok"
+                            }`}
+                          >
+                            {matchedPrState ?? ticket.matchedPr.state}
+                          </span>
+                          {ticket.matchedPr.draft ? (
+                            <span className="stamp stamp-new">Draft</span>
+                          ) : null}
+                          {ticket.matchedPr.checks !== "none" ? (
+                            <span
+                              className={`stamp stamp-${checkConclusionTone(
+                                ticket.matchedPr.checks,
+                              )}`}
+                            >
+                              CI {ticket.matchedPr.checks}
+                            </span>
+                          ) : null}
+                          {ticket.matchedPr.branch ? (
+                            <span className="code-chip">{ticket.matchedPr.branch}</span>
+                          ) : null}
+                          {prState.status === "success" ? (
+                            <span className="ledger-row-note" style={{ margin: 0 }}>
+                              +{prState.data.additions} / -{prState.data.deletions} ·{" "}
+                              {prState.data.changedFiles} files
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="ledger-row-title">{ticket.matchedPr.title}</div>
+                      </>
+                    ) : (
+                      <div className="ledger-row-title">Linked pull request</div>
+                    )}
+                  </div>
+                  <div className="ledger-row-actions">
+                    {ticket.matchedPr?.checks === "fail" && onFixFailingCI ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => onFixFailingCI(ticket)}
+                      >
+                        Fix CI
+                      </button>
+                    ) : null}
+                    {prHref ? (
+                      <a href={prHref} target="_blank" rel="noreferrer" className="btn">
+                        Open on host ↗
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {relatedSessions.length > 0 ? (
+              <div style={{ marginTop: "18px" }}>
+                <div className="section-heading" style={{ marginTop: 0 }}>
+                  <span>Linked agent sessions ({relatedSessions.length})</span>
+                  <button
+                    type="button"
+                    className="decision-expand-btn"
+                    onClick={() => setSubTab("sessions")}
+                  >
+                    All sessions →
+                  </button>
+                </div>
+                <div className="ledger-list">
+                  {relatedSessions.slice(0, 3).map((session) => {
+                    const badge = overviewSessionBadge(session);
+                    return (
+                      <div
+                        key={`${session.harness}:${session.sessionId}`}
+                        className="overview-session-row"
+                      >
+                        <div className="ledger-row-main">
+                          <div className="ledger-row-meta" style={{ marginBottom: "2px" }}>
+                            <span className="code-chip">{session.harness}</span>
+                            <span className={`stamp ${badge.toneClass}`}>{badge.label}</span>
+                            {session.branch ? (
+                              <span className="code-chip">{session.branch}</span>
+                            ) : null}
+                          </div>
+                          <div className="ledger-row-title" style={{ fontSize: "0.9rem" }}>
+                            {session.title}
+                          </div>
+                          {session.lastSnippet ? (
+                            <p className="fleet-card-snippet" style={{ marginTop: "2px" }}>
+                              <InlineMarkdown text={session.lastSnippet} />
+                            </p>
+                          ) : null}
+                        </div>
+                        <div className="ledger-row-actions">
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() =>
+                              onInspectSession
+                                ? onInspectSession(session.sessionId)
+                                : setSubTab("sessions")
+                            }
+                          >
+                            Inspect →
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {primaryDocFile ? (
+              <div style={{ marginTop: "18px" }}>
+                <div className="section-heading" style={{ marginTop: 0 }}>
+                  <span>Latest document · {fileBasename(primaryDocFile)}</span>
+                  <div className="ledger-row-actions">
+                    <button
+                      type="button"
+                      className="decision-expand-btn"
+                      onClick={() => {
+                        setSelectedFile(primaryDocFile);
+                        setSubTab("docs");
+                      }}
+                    >
+                      Open in Docs ({orderedFiles.length}) →
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: "3px 8px", fontSize: "0.74rem" }}
+                      onClick={() => onOpenEditor(primaryDocFile)}
+                    >
+                      Edit
+                    </button>
+                  </div>
+                </div>
+                <div className="overview-doc-card">
+                  {docState.status === "loading" ? (
+                    <p className="ledger-row-note">
+                      Loading {fileBasename(primaryDocFile)}...
+                    </p>
+                  ) : docState.status === "error" ? (
+                    <p className="ledger-row-note" style={{ color: "var(--hold)" }}>
+                      {docState.message}
+                    </p>
+                  ) : (
+                    <div className="overview-doc-body">
+                      {isMarkdownPath(primaryDocFile) ? (
+                        <MarkdownPreview
+                          content={docState.data.content}
+                          stripLeadingHeading={ticket.title}
+                        />
+                      ) : (
+                        <pre className="code-preview">
+                          <code>{docState.data.content}</code>
+                        </pre>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             ) : null}
           </div>
