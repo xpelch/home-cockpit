@@ -30,6 +30,10 @@ interface TicketsViewProps {
   readonly renderDetail: (ticket: Ticket) => ReactNode;
 }
 
+export function isRedundantTicketTitle(ticket: Ticket): boolean {
+  return ticket.title.trim().toLowerCase() === ticket.key.trim().toLowerCase();
+}
+
 function parseStageFilter(value: string): StageFilterValue {
   switch (value) {
     case "all":
@@ -204,6 +208,7 @@ export function TicketsView({
               const showLivePill =
                 liveSession !== null &&
                 (liveSession.state === "active" || liveSession.state === "expiring");
+              const titleMatchesKey = isRedundantTicketTitle(ticket);
               return (
                 <button
                   key={ticket.key}
@@ -218,13 +223,19 @@ export function TicketsView({
                   <div className="master-item-top">
                     <span className="master-item-left-meta">
                       <span className={`status-dot status-dot-${tone}`} />
-                      <span className="code-chip">{ticket.key}</span>
+                      {titleMatchesKey ? (
+                        <span className={`stamp stamp-${tone}`}>{ticket.stageLabel}</span>
+                      ) : (
+                        <span className="code-chip">{ticket.key}</span>
+                      )}
                     </span>
                     <span>
                       {ticket.repo} · {ticket.ageDays}d
                     </span>
                   </div>
-                  <div className="master-item-title">{ticket.title}</div>
+                  <div className="master-item-title">
+                    {titleMatchesKey ? ticket.key : ticket.title}
+                  </div>
                   {showLivePill && liveSession ? (
                     <div className="ticket-agent-pill-row">
                       <span

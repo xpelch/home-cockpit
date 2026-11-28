@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createCockpitClient, type CockpitClient } from "./api/client";
 import { parseRadarSnapshot } from "./api/schema";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
-import { ContextBar } from "./components/ContextBar";
+import { ContextBar, type BreadcrumbSwitchOption } from "./components/ContextBar";
 import { DailyDigestModal } from "./components/DailyDigestModal";
 import { DetailDrawer, type DrawerSelection } from "./components/DetailDrawer";
 import { Header, type ColorTheme } from "./components/Header";
@@ -10,16 +10,23 @@ import { NeedsYouView } from "./components/NeedsYouView";
 import { NewLaneModal, type NewLaneInitialValues } from "./components/NewLaneModal";
 import { NotesArchiveView } from "./components/NotesArchiveView";
 import { RadarView, type RadarStatusFilter, type RadarViewMode } from "./components/RadarView";
-import { ReposView } from "./components/ReposView";
+import { ReposView, resolveDefaultRepoTargetPath } from "./components/ReposView";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { SweepView } from "./components/SweepView";
 import { TelemetryView } from "./components/TelemetryView";
 import { TicketWorkspace } from "./components/TicketWorkspace";
 import { TicketsView } from "./components/TicketsView";
-import type { StageFilterValue } from "./domain/filters";
+import { stageStampTone, type StageFilterValue } from "./domain/filters";
 import { computeAttentionSummary, diffNotificationEvents } from "./domain/notifications";
 import { findPrimarySessionForTicket, resolveTicketWorktreePath } from "./domain/sessionLink";
-import { partitionSnapshot } from "./domain/triage";
+import {
+  readSessionPrefs,
+  toggleMutedSession,
+  togglePinnedSession,
+  writeSessionPrefs,
+  type SessionPreferences,
+} from "./domain/sessionPrefs";
+import { isTicketMerged, partitionSnapshot } from "./domain/triage";
 import { useResizableWidth } from "./domain/useResizableWidth";
 import type {
   ActiveTab,
@@ -151,13 +158,45 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const [isLiveConnected, setIsLiveConnected] = useState<boolean>(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
   const [dismissedPrNotice, setDismissedPrNotice] = useState<string | null>(null);
+  const [sessionPrefs, setSessionPrefs] = useState<SessionPreferences>(() => readSessionPrefs());
   const [toast, setToast] = useState<ToastState | null>(null);
   const sidebarResize = useResizableWidth("home-cockpit-sidebar-width", 232, 180, 400);
   const masterResize = useResizableWidth("home-cockpit-master-width", 310, 265, 600);
+  const mutedSessionSet = useMemo(() => new Set(sessionPrefs.mutedIds), [sessionPrefs.mutedIds]);
 
   const showToast = useCallback((message: string, undoAction?: () => void): void => {
     setToast({ message, undoAction });
   }, []);
+
+  const handleTogglePinSession = useCallback((sessionId: string): void => {
+    setSessionPrefs((current) => {
+      const next = togglePinnedSession(current, sessionId);
+      writeSessionPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleMuteSession = useCallback(
+    (sessionId: string): void => {
+      setSessionPrefs((current) => {
+        const wasMuted = current.mutedIds.includes(sessionId);
+        const next = toggleMutedSession(current, sessionId);
+        writeSessionPrefs(next);
+        showToast(
+          wasMuted ? "Unmuted agent session" : "Muted session from Needs You & alerts",
+          () => {
+            setSessionPrefs((latest) => {
+              const reverted = toggleMutedSession(latest, sessionId);
+              writeSessionPrefs(reverted);
+              return reverted;
+            });
+          },
+        );
+        return next;
+      });
+    },
+    [showToast],
+  );
 
   useEffect(() => {
     if (!toast) {
@@ -320,7 +359,9 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   useEffect(() => {
     const workspaceName =
       snapshotState.status === "success" ? snapshotState.data.workspace.name : "Home Cockpit";
-    const summary = computeAttentionSummary(radar, workspaceName);
+    const summary = computeAttentionSummary(radar, workspaceName, {
+      mutedIds: mutedSessionSet,
+    });
     document.title = summary.documentTitle;
 
     if (!radar) {
@@ -341,7 +382,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         });
       }
     }
-  }, [alertsEnabled, radar, snapshotState]);
+  }, [alertsEnabled, mutedSessionSet, radar, snapshotState]);
 
   const handleRefreshAll = useCallback((): void => {
     void loadSnapshot(true);
@@ -1339,15 +1380,16 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const workspaceSessions = (radar?.sessions ?? []).filter(
     (session) => session.belongsToWorkspace,
   );
-  const waitingAgentsCount = workspaceSessions.filter(
-    (session) => session.activityPhase === "waiting-input",
-  ).length;
   const runningAgentsCount = workspaceSessions.filter(
     (session) =>
       session.activityPhase === "running-tool" ||
       session.activityPhase === "thinking",
   ).length;
-  const attentionSummary = computeAttentionSummary(radar, snapshotData.workspace.name);
+  const attentionSummary = computeAttentionSummary(radar, snapshotData.workspace.name, {
+    mutedIds: mutedSessionSet,
+  });
+  const waitingAgentsCount = attentionSummary.waitingCount;
+  const freshWaitingAgentsCount = attentionSummary.freshWaitingCount;
   const conflictRepos = snapshotData.repos.filter(
     (repo) => (repo.fileConflicts?.length ?? 0) > 0,
   );
@@ -1368,12 +1410,32 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
 
   let breadcrumbDetail: string | null = null;
   let clearBreadcrumbDetail: (() => void) | undefined;
+  let detailSwitcherOptions: BreadcrumbSwitchOption[] | undefined;
+
   if (activeTab === "needs-you" && selectedTicketKey) {
     breadcrumbDetail = selectedTicketKey;
     clearBreadcrumbDetail = () => setSelectedTicketKey(null);
-  } else if (activeTab === "tickets" && selectedTicketKey) {
-    breadcrumbDetail = selectedTicketKey;
-    clearBreadcrumbDetail = () => setSelectedTicketKey(null);
+  } else if (activeTab === "tickets") {
+    const switcherTickets = snapshotData.tickets.filter((ticket) =>
+      hideMerged ? !isTicketMerged(ticket) : true,
+    );
+    const activeTicketKey = selectedTicketKey ?? switcherTickets[0]?.key ?? null;
+    if (activeTicketKey) {
+      breadcrumbDetail = activeTicketKey;
+      clearBreadcrumbDetail = selectedTicketKey ? () => setSelectedTicketKey(null) : undefined;
+      detailSwitcherOptions = switcherTickets.map((ticket) => ({
+        id: ticket.key,
+        label: ticket.key,
+        secondary:
+          ticket.title.trim().toLowerCase() !== ticket.key.trim().toLowerCase()
+            ? ticket.title
+            : ticket.repo,
+        badge: ticket.stageLabel,
+        badgeTone: stageStampTone(ticket.stage),
+        active: ticket.key === activeTicketKey,
+        onSelect: () => setSelectedTicketKey(ticket.key),
+      }));
+    }
   } else if (activeTab === "radar") {
     if (radarViewMode === "fleet") {
       breadcrumbDetail = "Fleet Board";
@@ -1387,21 +1449,59 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         clearBreadcrumbDetail = () => setSelectedRadarSessionId(null);
       }
     }
-  } else if (activeTab === "repos" && selectedRepoPath) {
-    const matchedRepo = snapshotData.repos.find((repo) => repo.path === selectedRepoPath);
-    if (matchedRepo) {
-      breadcrumbDetail = matchedRepo.name;
-    } else {
-      const parentRepo = snapshotData.repos.find((repo) =>
-        repo.worktrees.some((wt) => wt.path === selectedRepoPath),
-      );
-      const matchedWt = parentRepo?.worktrees.find((wt) => wt.path === selectedRepoPath);
-      if (parentRepo && matchedWt) {
-        breadcrumbDetail = `${parentRepo.name} · ${matchedWt.branch}`;
+  } else if (activeTab === "repos") {
+    const activeRepoTargetPath =
+      selectedRepoPath ?? resolveDefaultRepoTargetPath(snapshotData.repos);
+    if (activeRepoTargetPath) {
+      const matchedRepo = snapshotData.repos.find((repo) => repo.path === activeRepoTargetPath);
+      if (matchedRepo) {
+        breadcrumbDetail = matchedRepo.name;
+      } else {
+        const parentRepo = snapshotData.repos.find((repo) =>
+          repo.worktrees.some((wt) => wt.path === activeRepoTargetPath),
+        );
+        const matchedWt = parentRepo?.worktrees.find((wt) => wt.path === activeRepoTargetPath);
+        if (parentRepo && matchedWt) {
+          breadcrumbDetail = `${parentRepo.name} · ${matchedWt.branch}`;
+        }
       }
-    }
-    if (breadcrumbDetail) {
-      clearBreadcrumbDetail = () => setSelectedRepoPath(null);
+      if (breadcrumbDetail && selectedRepoPath) {
+        clearBreadcrumbDetail = () => setSelectedRepoPath(null);
+      }
+      const repoOptions: BreadcrumbSwitchOption[] = [];
+      for (const repo of snapshotData.repos) {
+        const repoConflictCount = repo.fileConflicts?.length ?? 0;
+        repoOptions.push({
+          id: repo.path,
+          label: repo.name,
+          secondary: repo.branch || repo.defaultBranch || "repo",
+          badge:
+            repoConflictCount > 0
+              ? "Conflict"
+              : repo.dirtyCount > 0
+                ? `${repo.dirtyCount} dirty`
+                : undefined,
+          badgeTone: repoConflictCount > 0 ? "hold" : "new",
+          active: repo.path === activeRepoTargetPath,
+          onSelect: () => setSelectedRepoPath(repo.path),
+        });
+        for (const worktree of repo.worktrees) {
+          if (worktree.isDetached) {
+            continue;
+          }
+          repoOptions.push({
+            id: worktree.path,
+            label: worktree.branch,
+            secondary: repo.name,
+            badge: !worktree.isClean ? `${worktree.dirtyCount} dirty` : undefined,
+            badgeTone: "new",
+            indented: true,
+            active: worktree.path === activeRepoTargetPath,
+            onSelect: () => setSelectedRepoPath(worktree.path),
+          });
+        }
+      }
+      detailSwitcherOptions = repoOptions;
     }
   }
 
@@ -1440,6 +1540,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
             collapsed={sidebarCollapsed}
             alertsEnabled={alertsEnabled}
             waitingAgentsCount={waitingAgentsCount}
+            freshWaitingAgentsCount={freshWaitingAgentsCount}
             isRefreshing={isRefreshing}
             isLiveConnected={isLiveConnected}
             onSelectTab={(tab) => {
@@ -1487,11 +1588,13 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           workspaceName={snapshotData.workspace.name}
           sectionLabel={sectionLabels[activeTab]}
           detailLabel={breadcrumbDetail}
+          detailSwitcherOptions={detailSwitcherOptions}
           focusMode={focusMode}
           masterCollapsed={isSplitTab && masterCollapsed}
           masterLabel={activeMasterLabel}
           fileConflictsCount={totalFileConflicts}
           waitingAgentsCount={waitingAgentsCount}
+          freshWaitingAgentsCount={freshWaitingAgentsCount}
           runningAgentsCount={runningAgentsCount}
           expiringCacheCount={attentionSummary.expiringSoonCount}
           onGoHome={() => {
@@ -1554,6 +1657,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               handoffs={snapshotState.data.handoffs}
               tickets={snapshotState.data.tickets}
               repos={snapshotState.data.repos}
+              mutedSessionIds={sessionPrefs.mutedIds}
               selectedTicketKey={selectedTicketKey}
               steeringSessionId={steeringSessionId}
               masterWidth={masterResize.width}
@@ -1571,6 +1675,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onSaveDecision={(input) => void handleSaveDecision(input)}
               onFixFailingCI={handleFixFailingCI}
               onSteerSession={handleSteerSession}
+              onToggleMuteSession={handleToggleMuteSession}
               onGoToSweep={() => {
                 setSelectedTicketKey(null);
                 setActiveTab("sweep");
@@ -1637,6 +1742,9 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onUpdateAutoCompact={(session, percent) =>
                 void handleUpdateAutoCompact(session, percent)
               }
+              sessionPrefs={sessionPrefs}
+              onTogglePinSession={handleTogglePinSession}
+              onToggleMuteSession={handleToggleMuteSession}
             />
           ) : activeTab === "telemetry" ? (
             <div className="single-pane">
@@ -1836,6 +1944,10 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               <div>Toggle Focus Mode (hide sidebar)</div>
               <div><kbd>[</kbd> / <kbd>]</kbd></div>
               <div>Collapse icon rail / Collapse master list pane</div>
+              <div><kbd>Alt</kbd> + <kbd>←</kbd> / <kbd>→</kbd></div>
+              <div>Newer / older commit in diff workspace</div>
+              <div><kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></div>
+              <div>Previous / next changed file in diff workspace</div>
               <div><kbd>e</kbd> / <kbd>t</kbd> / <kbd>c</kbd></div>
               <div>Open VS Code / Terminal / Compact active target</div>
               <div><kbd>?</kbd></div>

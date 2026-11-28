@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { CockpitClient } from "../api/client";
+import { splitFilePath } from "../domain/gitStatusBadge";
 import { useResizableWidth } from "../domain/useResizableWidth";
 import type {
   AgentSession,
@@ -136,6 +137,19 @@ function compareRepos(left: RepoStatus, right: RepoStatus): number {
   return left.name.localeCompare(right.name);
 }
 
+export function resolveDefaultRepoTargetPath(repos: readonly RepoStatus[]): string | null {
+  const sorted = [...repos].sort(compareRepos);
+  const firstDirty = sorted.find((repo) => !repo.missing && repo.dirtyCount > 0);
+  if (firstDirty) {
+    return firstDirty.path;
+  }
+  const firstPresent = sorted.find((repo) => !repo.missing);
+  if (firstPresent) {
+    return firstPresent.path;
+  }
+  return sorted[0]?.path ?? null;
+}
+
 function worktreeSafetyLabel(worktree: WorktreeStatus): string {
   if (worktree.isDetached) {
     return "Protected pool slot";
@@ -178,6 +192,7 @@ export function ReposView({
   );
   const [internalSelectedPath, setInternalSelectedPath] = useState<string | null>(null);
   const [pendingRemovePath, setPendingRemovePath] = useState<string | null>(null);
+  const [conflictBannerCollapsed, setConflictBannerCollapsed] = useState<boolean>(false);
   const [showFilesSidebar, setShowFilesSidebar] = useState<boolean>(true);
   const diffSidebarResize = useResizableWidth("home-cockpit-diff-sidebar-width", 235, 170, 440);
 
@@ -328,6 +343,7 @@ export function ReposView({
   }, [activeBaseBranch, activeInspectPath, client, loadFileDiff]);
 
   useEffect(() => {
+    setConflictBannerCollapsed(false);
     loadInspection();
   }, [loadInspection]);
 
@@ -681,173 +697,226 @@ export function ReposView({
           </div>
         ) : (
           <div>
-            <div className="detail-header-card">
-              <div className="detail-header-top">
-                <div style={{ minWidth: 0, flex: "1 1 320px" }}>
-                  <div className="ledger-row-meta">
-                    <span className="code-chip">{activeTarget.repo.name}</span>
-                    {activeTarget.worktree ? (
-                      <span className="code-chip">{activeTarget.worktree.branch}</span>
-                    ) : activeTarget.repo.branch ? (
-                      <span className="code-chip">{activeTarget.repo.branch}</span>
+            <div className="repo-compact-bar">
+              <div className="repo-compact-main">
+                <h3 className="repo-compact-title">{activeTarget.label}</h3>
+                {inspectState.status === "success" ? (
+                  <>
+                    <span className="code-chip">{inspectState.data.branch}</span>
+                    {inspectState.data.baseBranch &&
+                    (inspectState.data.ahead > 0 || inspectState.data.behind > 0) ? (
+                      <span className="stamp stamp-new">
+                        +{inspectState.data.ahead}/-{inspectState.data.behind} vs{" "}
+                        {inspectState.data.baseBranch}
+                      </span>
                     ) : null}
-                    <Tooltip content="Working directory on disk">
-                      <span className="code-chip">{activeTarget.path}</span>
-                    </Tooltip>
-                    {onInspectSession
-                      ? findPathSessions(
-                          activeTarget.path,
-                          activeTarget.repo.name,
-                          activeTarget.kind === "repo",
-                          radar,
-                          activeTarget.kind === "repo" ? activeTarget.repo.worktrees : [],
-                        ).map((session) => (
-                          <button
-                            key={session.sessionId}
-                            type="button"
-                            className={
-                              session.state === "active" ||
-                              session.activityPhase === "waiting-input"
-                                ? "ticket-agent-pill ticket-agent-pill-active chip-btn"
-                                : "ticket-agent-pill chip-btn"
-                            }
-                            onClick={() => onInspectSession(session.sessionId)}
-                          >
-                            <span className="live-dot" aria-hidden="true" />
-                            {session.activityPhase === "waiting-input" ? "Waiting · " : ""}
-                            {session.harness} · {session.title} →
-                          </button>
-                        ))
-                      : null}
-                  </div>
-                  <h3 className="detail-title">{activeTarget.label}</h3>
-                  {activeTarget.repo.scope ? (
-                    <p className="ledger-row-note">
-                      <InlineMarkdown text={activeTarget.repo.scope} />
-                    </p>
-                  ) : null}
-                </div>
-
-                <div className="ledger-row-actions">
+                    <span className="stamp stamp-other">
+                      {inspectState.data.files.length} changed
+                    </span>
+                  </>
+                ) : activeTarget.worktree ? (
+                  <span className="code-chip">{activeTarget.worktree.branch}</span>
+                ) : activeTarget.repo.branch ? (
+                  <span className="code-chip">{activeTarget.repo.branch}</span>
+                ) : null}
+                {fetchingRepo === activeTarget.repo.name ? (
+                  <span className="stamp stamp-new" role="status">
+                    <span className="live-dot" aria-hidden="true" />
+                    Fetching…
+                  </span>
+                ) : null}
+                <Tooltip
+                  content={
+                    activeTarget.repo.scope
+                      ? `${activeTarget.path} — ${activeTarget.repo.scope}`
+                      : activeTarget.path
+                  }
+                >
                   <button
                     type="button"
-                    className="btn btn-primary"
-                    onClick={() => onOpenEditor(activeTarget.path)}
+                    className="code-chip chip-btn"
+                    onClick={() => onCopyText?.(activeTarget.path, "Copied path")}
                   >
-                    VS Code
+                    {splitFilePath(activeTarget.path).basename || activeTarget.path}
                   </button>
-                  {activeTarget.worktree?.canSafelyRemove &&
-                  pendingRemovePath === activeTarget.path ? (
-                    <>
+                </Tooltip>
+                {onInspectSession
+                  ? findPathSessions(
+                      activeTarget.path,
+                      activeTarget.repo.name,
+                      activeTarget.kind === "repo",
+                      radar,
+                      activeTarget.kind === "repo" ? activeTarget.repo.worktrees : [],
+                    ).map((session) => (
                       <button
+                        key={session.sessionId}
                         type="button"
-                        className="btn btn-danger-solid"
-                        onClick={() => {
-                          const targetRepoName = activeTarget.repo.name;
-                          const targetPath = activeTarget.path;
-                          setPendingRemovePath(null);
-                          selectTargetPath(activeTarget.repo.path);
-                          onRemoveWorktree(targetRepoName, targetPath);
-                        }}
+                        className={
+                          session.state === "active" ||
+                          session.activityPhase === "waiting-input"
+                            ? "ticket-agent-pill ticket-agent-pill-active chip-btn"
+                            : "ticket-agent-pill chip-btn"
+                        }
+                        onClick={() => onInspectSession(session.sessionId)}
                       >
-                        Confirm remove
+                        <span className="live-dot" aria-hidden="true" />
+                        {session.activityPhase === "waiting-input" ? "Waiting · " : ""}
+                        {session.harness} · {session.title} →
                       </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => setPendingRemovePath(null)}
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : null}
-                  <ActionMenu
-                    label="Actions"
-                    ariaLabel="Repository actions"
-                    items={(() => {
-                      const menuItems: ActionMenuItem[] = [
-                        {
-                          id: "terminal",
-                          label: "Open Terminal",
-                          onSelect: () => onOpenTerminal({ path: activeTarget.path }),
-                        },
-                        {
-                          id: "fetch",
-                          label:
-                            fetchingRepo === activeTarget.repo.name
-                              ? "Fetching..."
-                              : "Git Fetch",
-                          disabled: fetchingRepo === activeTarget.repo.name,
-                          onSelect: () => onGitFetch(activeTarget.repo.name),
-                        },
-                        {
-                          id: "refresh-diff",
-                          label: "Refresh diff",
-                          onSelect: loadInspection,
-                        },
-                      ];
-                      if (
-                        activeTarget.worktree?.canSafelyRemove &&
-                        pendingRemovePath !== activeTarget.path
-                      ) {
-                        menuItems.push({
-                          id: "remove-worktree",
-                          label: "Remove worktree",
-                          tone: "danger",
-                          onSelect: () => setPendingRemovePath(activeTarget.path),
-                        });
-                      }
-                      return menuItems;
-                    })()}
-                  />
-                </div>
+                    ))
+                  : null}
+              </div>
+
+              <div className="ledger-row-actions">
+                {inspectState.status === "success" ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setShowFilesSidebar((current) => !current)}
+                  >
+                    {showFilesSidebar
+                      ? "Hide files"
+                      : `Show files (${inspectState.data.files.length})`}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => onOpenEditor(activeTarget.path)}
+                >
+                  VS Code
+                </button>
+                {activeTarget.worktree?.canSafelyRemove &&
+                pendingRemovePath === activeTarget.path ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-danger-solid"
+                      onClick={() => {
+                        const targetRepoName = activeTarget.repo.name;
+                        const targetPath = activeTarget.path;
+                        setPendingRemovePath(null);
+                        selectTargetPath(activeTarget.repo.path);
+                        onRemoveWorktree(targetRepoName, targetPath);
+                      }}
+                    >
+                      Confirm remove
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setPendingRemovePath(null)}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : null}
+                <ActionMenu
+                  label="Actions"
+                  ariaLabel="Repository actions"
+                  items={(() => {
+                    const menuItems: ActionMenuItem[] = [
+                      {
+                        id: "terminal",
+                        label: "Open Terminal",
+                        onSelect: () => onOpenTerminal({ path: activeTarget.path }),
+                      },
+                      {
+                        id: "fetch",
+                        label:
+                          fetchingRepo === activeTarget.repo.name
+                            ? "Fetching..."
+                            : "Git Fetch",
+                        disabled: fetchingRepo === activeTarget.repo.name,
+                        onSelect: () => onGitFetch(activeTarget.repo.name),
+                      },
+                      {
+                        id: "refresh-diff",
+                        label: "Refresh diff",
+                        onSelect: loadInspection,
+                      },
+                    ];
+                    if (onCopyText) {
+                      menuItems.push({
+                        id: "copy-path",
+                        label: "Copy path",
+                        onSelect: () => onCopyText(activeTarget.path, "Copied path"),
+                      });
+                    }
+                    if (
+                      activeTarget.worktree?.canSafelyRemove &&
+                      pendingRemovePath !== activeTarget.path
+                    ) {
+                      menuItems.push({
+                        id: "remove-worktree",
+                        label: "Remove worktree",
+                        tone: "danger",
+                        onSelect: () => setPendingRemovePath(activeTarget.path),
+                      });
+                    }
+                    return menuItems;
+                  })()}
+                />
               </div>
             </div>
 
             {(activeTarget.repo.fileConflicts?.length ?? 0) > 0 ? (
-              <div className="notice-banner notice-banner-error" role="alert">
-                <strong>Parallel edit conflict risk</strong> — same file touched across multiple
-                checkouts:{" "}
-                {activeTarget.repo.fileConflicts?.map((conflict, idx) => {
-                  const preferredPath =
-                    conflict.paths.find(
-                      (candidate) =>
-                        normalizePathKey(candidate) === normalizePathKey(activeTarget.path),
-                    ) ??
-                    conflict.paths[0] ??
-                    activeTarget.path;
-                  return (
-                    <span key={conflict.file} className="conflict-item">
-                      {idx > 0 ? "; " : ""}
-                      <button
-                        type="button"
-                        className="conflict-link-btn"
-                        title={`Inspect ${conflict.file} diff`}
-                        onClick={() => handleJumpToConflict(preferredPath, conflict.file)}
-                      >
-                        <code>{conflict.file}</code>
-                      </button>{" "}
-                      (
-                      {conflict.branches.map((branchName, branchIdx) => {
-                        const branchPath = conflict.paths[branchIdx] ?? preferredPath;
+              <div className="conflict-compact-banner" role="alert">
+                <div className="conflict-compact-content">
+                  <strong>
+                    Parallel edit conflict ({activeTarget.repo.fileConflicts?.length ?? 0})
+                  </strong>
+                  {!conflictBannerCollapsed
+                    ? activeTarget.repo.fileConflicts?.map((conflict, conflictIndex) => {
+                        const preferredPath =
+                          conflict.paths.find(
+                            (candidate) =>
+                              normalizePathKey(candidate) === normalizePathKey(activeTarget.path),
+                          ) ??
+                          conflict.paths[0] ??
+                          activeTarget.path;
                         return (
-                          <span key={`${conflict.file}-${branchName}-${branchIdx}`}>
-                            {branchIdx > 0 ? " vs " : ""}
+                          <span key={conflict.file} className="conflict-item">
+                            {conflictIndex > 0 ? "; " : "— "}
                             <button
                               type="button"
-                              className="conflict-branch-btn"
-                              title={`Jump to ${branchPath}`}
-                              onClick={() => handleJumpToConflict(branchPath, conflict.file)}
+                              className="conflict-link-btn"
+                              title={`Inspect ${conflict.file} diff`}
+                              onClick={() => handleJumpToConflict(preferredPath, conflict.file)}
                             >
-                              {branchName} →
-                            </button>
+                              <code>{conflict.file}</code>
+                            </button>{" "}
+                            (
+                            {conflict.branches.map((branchName, branchIdx) => {
+                              const branchPath = conflict.paths[branchIdx] ?? preferredPath;
+                              return (
+                                <span key={`${conflict.file}-${branchName}-${branchIdx}`}>
+                                  {branchIdx > 0 ? " vs " : ""}
+                                  <button
+                                    type="button"
+                                    className="conflict-branch-btn"
+                                    title={`Jump to ${branchPath}`}
+                                    onClick={() => handleJumpToConflict(branchPath, conflict.file)}
+                                  >
+                                    {branchName} →
+                                  </button>
+                                </span>
+                              );
+                            })}
+                            )
                           </span>
                         );
-                      })}
-                      )
-                    </span>
-                  );
-                })}
+                      })
+                    : null}
+                </div>
+                <button
+                  type="button"
+                  className="btn conflict-toggle-btn"
+                  aria-expanded={!conflictBannerCollapsed}
+                  onClick={() => setConflictBannerCollapsed((current) => !current)}
+                >
+                  {conflictBannerCollapsed ? "Show conflicts ▾" : "Hide conflicts ▴"}
+                </button>
               </div>
             ) : null}
 
@@ -858,74 +927,51 @@ export function ReposView({
                 {inspectState.message}
               </div>
             ) : (
-              <div>
-                <div className="filter-bar" style={{ justifyContent: "space-between", marginBottom: "10px" }}>
-                  <div className="ledger-row-meta" style={{ marginBottom: 0 }}>
-                    <span className="stamp stamp-other">
-                      {inspectState.data.files.length} changed file(s)
-                    </span>
-                    <span className="ledger-row-note" style={{ margin: 0 }}>
-                      Branch: <span className="code-chip">{inspectState.data.branch}</span>
-                      {inspectState.data.baseBranch
-                        ? ` vs ${inspectState.data.baseBranch} (+${inspectState.data.ahead} / -${inspectState.data.behind})`
-                        : ""}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setShowFilesSidebar((current) => !current)}
-                  >
-                    {showFilesSidebar ? "Hide files" : `Show files (${inspectState.data.files.length})`}
-                  </button>
-                </div>
-
-                <DiffWorkspace
-                  inspectPath={activeTarget.path}
-                  inspection={inspectState.data}
-                  client={client}
-                  showSidebar={showFilesSidebar}
-                  sidebarWidth={diffSidebarResize.width}
-                  sidebarResizeHandle={
-                    <ResizeHandle
-                      label="Resize changed files pane"
-                      width={diffSidebarResize.width}
-                      minWidth={170}
-                      maxWidth={440}
-                      isDragging={diffSidebarResize.isDragging}
-                      onPointerDown={diffSidebarResize.startResize}
-                      onStep={diffSidebarResize.adjustBy}
-                      onReset={diffSidebarResize.resetWidth}
-                    />
+              <DiffWorkspace
+                inspectPath={activeTarget.path}
+                inspection={inspectState.data}
+                client={client}
+                showSidebar={showFilesSidebar}
+                sidebarWidth={diffSidebarResize.width}
+                sidebarResizeHandle={
+                  <ResizeHandle
+                    label="Resize changed files pane"
+                    width={diffSidebarResize.width}
+                    minWidth={170}
+                    maxWidth={440}
+                    isDragging={diffSidebarResize.isDragging}
+                    onPointerDown={diffSidebarResize.startResize}
+                    onStep={diffSidebarResize.adjustBy}
+                    onReset={diffSidebarResize.resetWidth}
+                  />
+                }
+                selectedFile={selectedFile}
+                fileDiffState={fileDiffState}
+                allChangesLabel="All uncommitted diff"
+                emptyWorkingTreeMessage="No diff lines to display for this working tree."
+                onSelectFile={handleSelectFile}
+                onCopyText={onCopyText}
+                onCommentLine={(lineRef: DiffLineReference, commitHash?: string) => {
+                  const targetSessions = findPathSessions(
+                    activeTarget.path,
+                    activeTarget.repo.name,
+                    activeTarget.kind === "repo",
+                    radar,
+                  );
+                  const primary = targetSessions[0];
+                  const draftText = commitHash
+                    ? `Review \`${lineRef.file}:${lineRef.line}\` (commit ${commitHash.slice(0, 7)}): `
+                    : `Review \`${lineRef.file}:${lineRef.line}\`: `;
+                  if (primary && onSteerSessionWithDraft) {
+                    onSteerSessionWithDraft(primary.sessionId, draftText);
+                    return;
                   }
-                  selectedFile={selectedFile}
-                  fileDiffState={fileDiffState}
-                  allChangesLabel="All uncommitted diff"
-                  emptyWorkingTreeMessage="No diff lines to display for this working tree."
-                  onSelectFile={handleSelectFile}
-                  onCopyText={onCopyText}
-                  onCommentLine={(lineRef: DiffLineReference, commitHash?: string) => {
-                    const targetSessions = findPathSessions(
-                      activeTarget.path,
-                      activeTarget.repo.name,
-                      activeTarget.kind === "repo",
-                      radar,
-                    );
-                    const primary = targetSessions[0];
-                    const draftText = commitHash
-                      ? `Review \`${lineRef.file}:${lineRef.line}\` (commit ${commitHash.slice(0, 7)}): `
-                      : `Review \`${lineRef.file}:${lineRef.line}\`: `;
-                    if (primary && onSteerSessionWithDraft) {
-                      onSteerSessionWithDraft(primary.sessionId, draftText);
-                      return;
-                    }
-                    onCopyText?.(
-                      `${lineRef.file}:${lineRef.line}`,
-                      `Copied ${lineRef.file}:${lineRef.line}`,
-                    );
-                  }}
-                />
-              </div>
+                  onCopyText?.(
+                    `${lineRef.file}:${lineRef.line}`,
+                    `Copied ${lineRef.file}:${lineRef.line}`,
+                  );
+                }}
+              />
             )}
           </div>
         )}

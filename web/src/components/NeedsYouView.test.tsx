@@ -153,4 +153,78 @@ describe("NeedsYouView", () => {
       "true",
     );
   });
+
+  it("sorts fresh waiting ahead of stale waiting, supports muting, and aligns Needs You KPI count", async () => {
+    const user = userEvent.setup();
+    const onToggleMuteSession = vi.fn();
+    const staleWaiting = buildSession({
+      sessionId: "sess-stale",
+      title: "Old waiting thread",
+      activityPhase: "waiting-input",
+      lastActivityAt: "2026-11-26T08:00:00Z",
+    });
+    const freshWaiting = buildSession({
+      sessionId: "sess-fresh",
+      title: "Recent waiting thread",
+      activityPhase: "waiting-input",
+      lastActivityAt: "2026-11-28T13:55:00Z",
+    });
+    const mutedWaiting = buildSession({
+      sessionId: "sess-muted",
+      title: "Muted thread",
+      activityPhase: "waiting-input",
+      lastActivityAt: "2026-11-28T14:00:00Z",
+    });
+    const radar: RadarSnapshot = {
+      sessions: [staleWaiting, freshWaiting, mutedWaiting],
+      activeCount: 0,
+      expiringCount: 0,
+      generatedAt: "2026-11-28T14:05:00Z",
+    };
+
+    render(
+      <NeedsYouView
+        partition={buildEmptyPartition()}
+        radar={radar}
+        handoffs={[]}
+        tickets={[]}
+        mutedSessionIds={["sess-muted"]}
+        onSelectTicket={vi.fn()}
+        onSelectHandoff={vi.fn()}
+        onOpenEditor={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onCopyText={vi.fn()}
+        onCopyHandoff={vi.fn()}
+        onCopyTicketPrompt={vi.fn()}
+        onArchiveItem={vi.fn()}
+        onSaveDecision={vi.fn()}
+        onToggleMuteSession={onToggleMuteSession}
+        onGoToSweep={vi.fn()}
+        onGoToRadar={vi.fn()}
+      />,
+    );
+
+    const situation = screen.getByLabelText("Workspace situation");
+    expect(within(situation).getByText("1")).toBeVisible();
+    expect(within(situation).getByText(/1 fresh waiting · 1 stale/i)).toBeVisible();
+
+    const liveStrip = screen.getByLabelText("Live workspace sessions");
+    expect(within(liveStrip).queryByText("Muted thread")).not.toBeInTheDocument();
+    expect(within(liveStrip).getByText(/1 muted/i)).toBeVisible();
+
+    const cardTitles = Array.from(liveStrip.querySelectorAll(".fleet-card-title-btn")).map(
+      (element) => element.textContent,
+    );
+    expect(cardTitles).toEqual(["Recent waiting thread", "Old waiting thread"]);
+    expect(within(liveStrip).getByText(/Waiting · 10m ago/i)).toBeVisible();
+    expect(within(liveStrip).getByText(/Stale · 2d ago/i)).toBeVisible();
+
+    const muteButtons = within(liveStrip).getAllByRole("button", { name: "Mute" });
+    const firstMute = muteButtons[0];
+    expect(firstMute).toBeDefined();
+    if (firstMute) {
+      await user.click(firstMute);
+    }
+    expect(onToggleMuteSession).toHaveBeenCalledWith("sess-fresh");
+  });
 });

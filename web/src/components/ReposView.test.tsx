@@ -426,4 +426,154 @@ describe("ReposView", () => {
     }
     expect(screen.getByText(/No diff lines to display for this working tree/i)).toBeVisible();
   });
+
+  it("supports keyboard commit/file stepping, large-commit auto-focus, collapsible conflicts, and fetching badge", async () => {
+    const user = userEvent.setup();
+    const manyFiles = Array.from({ length: 7 }, (_item, fileIndex) => ({
+      path: `src/file_${fileIndex}.ts`,
+      kind: "modified" as const,
+      additions: 2,
+      deletions: 1,
+      binary: false,
+    }));
+    const repos: readonly RepoStatus[] = [
+      {
+        name: "damier",
+        rawPath: "../damier",
+        path: "c:/Programming/damier",
+        remote: "https://gitlab.com/xpelch/damier.git",
+        scope: "Tactical MMO",
+        missing: false,
+        branch: "main",
+        ahead: 0,
+        behind: 0,
+        dirtyCount: 1,
+        mergedRemoteBranches: [],
+        openPrs: 0,
+        fileConflicts: [
+          {
+            file: "src/Combat.cs",
+            branches: ["main", "feat/ai"],
+            paths: ["c:/Programming/damier", "c:/Programming/damier-ai"],
+          },
+        ],
+        worktrees: [],
+      },
+    ];
+    const largeHash = "deadbeef1234567890abcdef1234567890abcdef";
+    const { client, fetchCommitDetails, fetchFileDiff } = createTestClient(
+      {
+        "c:/Programming/damier": {
+          path: "c:/Programming/damier",
+          branch: "main",
+          ahead: 0,
+          behind: 0,
+          files: [
+            {
+              path: "src/Combat.cs",
+              indexStatus: " ",
+              worktreeStatus: "M",
+              kind: "modified",
+              staged: false,
+              unstaged: true,
+            },
+          ],
+          commits: [
+            {
+              hash: largeHash,
+              shortHash: "deadbee",
+              subject: "Merge huge feature",
+              author: "Claude",
+              relativeTime: "1 hour ago",
+            },
+          ],
+          diffStat: "",
+          diff: "+// dirty combat\n",
+          diffTruncated: false,
+        },
+      },
+      { "src/Combat.cs": "+// isolated combat diff\n" },
+      {
+        [largeHash]: {
+          path: "c:/Programming/damier",
+          hash: largeHash,
+          shortHash: "deadbee",
+          subject: "Merge huge feature",
+          author: "Claude",
+          relativeTime: "1 hour ago",
+          parents: ["11111111", "22222222"],
+          files: manyFiles,
+          diff: "diff --git a/src/file_0.ts b/src/file_0.ts\n+const fullCommit = 1;\n",
+          diffTruncated: false,
+        },
+        [`${largeHash}:src/file_0.ts`]: {
+          path: "c:/Programming/damier",
+          hash: largeHash,
+          shortHash: "deadbee",
+          subject: "Merge huge feature",
+          author: "Claude",
+          relativeTime: "1 hour ago",
+          parents: ["11111111", "22222222"],
+          files: manyFiles,
+          diff: "diff --git a/src/file_0.ts b/src/file_0.ts\n+const focusedFirstFile = 1;\n",
+          diffTruncated: false,
+        },
+        [`${largeHash}:src/file_1.ts`]: {
+          path: "c:/Programming/damier",
+          hash: largeHash,
+          shortHash: "deadbee",
+          subject: "Merge huge feature",
+          author: "Claude",
+          relativeTime: "1 hour ago",
+          parents: ["11111111", "22222222"],
+          files: manyFiles,
+          diff: "diff --git a/src/file_1.ts b/src/file_1.ts\n+const secondFile = 2;\n",
+          diffTruncated: false,
+        },
+      },
+    );
+
+    const { container } = render(
+      <ReposView
+        repos={repos}
+        radar={null}
+        client={client}
+        fetchingRepo="damier"
+        onOpenEditor={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onGitFetch={vi.fn()}
+        onRemoveWorktree={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/Fetching…/i)).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: /Hide conflicts/i }));
+    expect(screen.queryByRole("button", { name: /feat\/ai/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Show conflicts/i }));
+    expect(screen.getByRole("button", { name: /feat\/ai/i })).toBeVisible();
+
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(fetchFileDiff).toHaveBeenCalledWith("c:/Programming/damier", "src/Combat.cs");
+
+    await user.keyboard("{Alt>}{ArrowRight}{/Alt}");
+    expect(fetchCommitDetails).toHaveBeenCalledWith("c:/Programming/damier", largeHash);
+    expect(fetchCommitDetails).toHaveBeenCalledWith(
+      "c:/Programming/damier",
+      largeHash,
+      "src/file_0.ts",
+    );
+    expect(await screen.findByText(/focusedFirstFile/)).toBeVisible();
+
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(fetchCommitDetails).toHaveBeenCalledWith(
+      "c:/Programming/damier",
+      largeHash,
+      "src/file_1.ts",
+    );
+    expect(await screen.findByText(/secondFile/)).toBeVisible();
+
+    await user.keyboard("{Alt>}{ArrowLeft}{/Alt}");
+    expect(container.querySelector(".diff-line-add")).toHaveTextContent("+// isolated combat diff");
+  });
 });

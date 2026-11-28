@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { ticketStageTooltip } from "../domain/badgeTooltips";
 import { stageStampTone } from "../domain/filters";
+import { formatRelativeAge, isWaitingSessionStale } from "../domain/notifications";
 import { isTicketMerged, isTicketReadyToMerge, type TriagePartition } from "../domain/triage";
 import type {
   AgentSession,
@@ -16,10 +17,12 @@ import type {
 } from "../domain/types";
 import { ActionMenu } from "./ActionMenu";
 import { InlineMarkdown } from "./MarkdownPreview";
+import { isRedundantTicketTitle } from "./TicketsView";
 import { Tooltip } from "./Tooltip";
 
 const DECISION_DETAIL_COLLAPSE_LENGTH = 180;
 const INITIAL_ACTIONABLE_AGENTS_LIMIT = 6;
+const STALE_FIXTURE_CLOCK_DELTA_MS = 60 * 60 * 1000;
 
 interface NeedsYouViewProps {
   readonly partition: TriagePartition;
@@ -27,6 +30,7 @@ interface NeedsYouViewProps {
   readonly handoffs: readonly Handoff[];
   readonly tickets: readonly Ticket[];
   readonly repos?: readonly RepoStatus[];
+  readonly mutedSessionIds?: readonly string[];
   readonly selectedTicketKey?: string | null;
   readonly steeringSessionId?: string | null;
   readonly masterWidth?: number;
@@ -46,6 +50,7 @@ interface NeedsYouViewProps {
     prompt: string,
     permissionMode?: PermissionMode,
   ) => Promise<void> | void;
+  readonly onToggleMuteSession?: (sessionId: string) => void;
   readonly onGoToSweep: () => void;
   readonly onGoToRadar: () => void;
   readonly onGoToTickets?: () => void;
@@ -321,6 +326,7 @@ export function NeedsYouView({
   handoffs,
   tickets,
   repos = [],
+  mutedSessionIds = [],
   selectedTicketKey,
   steeringSessionId,
   masterWidth,
@@ -336,6 +342,7 @@ export function NeedsYouView({
   onSaveDecision,
   onFixFailingCI,
   onSteerSession,
+  onToggleMuteSession,
   onGoToSweep,
   onGoToRadar,
   onGoToTickets,
@@ -353,17 +360,34 @@ export function NeedsYouView({
     return () => window.clearInterval(timer);
   }, []);
 
+  const parsedGeneratedMs = radar ? Date.parse(radar.generatedAt) : Number.NaN;
+  const effectiveNowMs =
+    !Number.isNaN(parsedGeneratedMs) &&
+    Math.abs(nowMs - parsedGeneratedMs) > STALE_FIXTURE_CLOCK_DELTA_MS
+      ? parsedGeneratedMs
+      : nowMs;
+
+  const mutedSet = new Set(mutedSessionIds);
+  const workspaceSessionsAll = (radar?.sessions ?? []).filter(
+    (session) => session.belongsToWorkspace,
+  );
+  const mutedWaitingCount = workspaceSessionsAll.filter(
+    (session) => mutedSet.has(session.sessionId) && session.activityPhase === "waiting-input",
+  ).length;
+
   const sessionUrgencyRank = (session: AgentSession): number => {
-    if (session.activityPhase === "waiting-input") return 0;
+    if (session.activityPhase === "waiting-input") {
+      return isWaitingSessionStale(session, effectiveNowMs) ? 3 : 0;
+    }
     if (session.lastSteer?.status === "running") return 1;
     if (session.state === "active") return 2;
-    return 3;
+    return 4;
   };
 
-  const actionableSessions = (radar?.sessions ?? [])
+  const actionableSessions = workspaceSessionsAll
     .filter(
       (session) =>
-        session.belongsToWorkspace &&
+        !mutedSet.has(session.sessionId) &&
         (session.activityPhase === "waiting-input" ||
           session.state === "active" ||
           session.state === "expiring" ||
@@ -376,17 +400,21 @@ export function NeedsYouView({
       }
       return right.lastActivityAt.localeCompare(left.lastActivityAt);
     });
-  const waitingWorkspaceCount = actionableSessions.filter(
+  const waitingSessions = actionableSessions.filter(
     (session) => session.activityPhase === "waiting-input",
+  );
+  const freshWaitingCount = waitingSessions.filter(
+    (session) => !isWaitingSessionStale(session, effectiveNowMs),
   ).length;
+  const staleWaitingCount = waitingSessions.length - freshWaitingCount;
+  const waitingWorkspaceCount = waitingSessions.length;
   const liveWorkspaceCount = actionableSessions.filter(
     (session) => session.state === "active" || session.state === "expiring",
   ).length;
-  const workspaceSessionsCount = (radar?.sessions ?? []).filter(
-    (session) => session.belongsToWorkspace,
-  ).length;
+  const workspaceSessionsCount = workspaceSessionsAll.length;
   const activeCount = radar?.activeCount ?? 0;
   const expiringCount = radar?.expiringCount ?? 0;
+  const totalNeedsYouCount = partition.needsYouCount + freshWaitingCount;
 
   const actionTickets = [...partition.blockerTickets, ...partition.openPrTickets];
   const actionKeys = new Set(actionTickets.map((ticket) => ticket.key));
@@ -409,6 +437,7 @@ export function NeedsYouView({
     const tone = stageStampTone(ticket.stage);
     const prHref = ticket.matchedPr?.url ?? ticket.prUrl;
     const isSelected = selectedTicket?.key === ticket.key;
+    const titleMatchesKey = isRedundantTicketTitle(ticket);
 
     return (
       <div
@@ -434,7 +463,7 @@ export function NeedsYouView({
         <div className="ledger-row-main">
           <div className="ledger-row-meta">
             <span className={`status-dot status-dot-${tone}`} />
-            <span className="code-chip">{ticket.key}</span>
+            {!titleMatchesKey ? <span className="code-chip">{ticket.key}</span> : null}
             <span className="ledger-row-note" style={{ margin: 0 }}>
               {ticket.repo} · {ticket.ageDays}d ago
             </span>
@@ -467,7 +496,7 @@ export function NeedsYouView({
               </Tooltip>
             ) : null}
           </div>
-          <h3 className="ledger-row-title">{ticket.title}</h3>
+          <h3 className="ledger-row-title">{titleMatchesKey ? ticket.key : ticket.title}</h3>
           {ticket.openBlockers.length > 0 ? (
             <ul className="decision-list">
               {ticket.openBlockers.map((blocker, index) => (
@@ -531,12 +560,13 @@ export function NeedsYouView({
             <span className="situation-label">Needs You</span>
             <span
               className="situation-value"
-              style={{ color: partition.needsYouCount > 0 ? "var(--hold)" : "var(--ok)" }}
+              style={{ color: totalNeedsYouCount > 0 ? "var(--hold)" : "var(--ok)" }}
             >
-              {partition.needsYouCount}
+              {totalNeedsYouCount}
             </span>
             <span className="situation-hint">
-              {waitingWorkspaceCount > 0 ? `${waitingWorkspaceCount} agents waiting · ` : ""}
+              {freshWaitingCount > 0 ? `${freshWaitingCount} fresh waiting · ` : ""}
+              {staleWaitingCount > 0 ? `${staleWaitingCount} stale · ` : ""}
               {partition.decisionGroups.length} decisions · {partition.blockerTickets.length} blockers ·{" "}
               {partition.openPrTickets.length} PRs
             </span>
@@ -603,6 +633,11 @@ export function NeedsYouView({
               {waitingWorkspaceCount > 0
                 ? `${waitingWorkspaceCount} waiting on you${liveWorkspaceCount > 0 ? ` · ${liveWorkspaceCount} live` : ""} in this workspace`
                 : `${actionableSessions.length} live session(s) in this workspace`}
+              {mutedWaitingCount > 0 ? (
+                <span className="ledger-row-note" style={{ margin: "0 0 0 8px", fontWeight: 400 }}>
+                  · {mutedWaitingCount} muted
+                </span>
+              ) : null}
             </strong>
             <div className="ledger-row-actions">
               {actionableSessions.length > INITIAL_ACTIONABLE_AGENTS_LIMIT ? (
@@ -643,6 +678,8 @@ export function NeedsYouView({
                 session.lastSteer?.status === "running";
               const isQuickSteerOpen = quickSteerId === session.sessionId;
               const canInlineSteer = Boolean(onSteerSession && !isDesktopApp);
+              const isStaleWaiting = isWaitingSessionStale(session, effectiveNowMs);
+              const relativeAge = formatRelativeAge(session.lastActivityAt, effectiveNowMs);
 
               return (
                 <div key={session.sessionId} className="live-agent-mini-card">
@@ -652,7 +689,10 @@ export function NeedsYouView({
                       <span className="code-chip">{session.matchedRepo}</span>
                     ) : null}
                     {session.activityPhase === "waiting-input" ? (
-                      <span className="stamp stamp-ok">Waiting</span>
+                      <span className={isStaleWaiting ? "stamp stamp-other" : "stamp stamp-ok"}>
+                        {isStaleWaiting ? "Stale" : "Waiting"}
+                        {relativeAge ? ` · ${relativeAge}` : ""}
+                      </span>
                     ) : session.activityPhase === "running-tool" ? (
                       <span className="stamp stamp-new">{session.activeTool || "Running"}</span>
                     ) : null}
@@ -736,6 +776,16 @@ export function NeedsYouView({
                         onClick={() => onInspectSession(session.sessionId)}
                       >
                         Inspect
+                      </button>
+                    ) : null}
+                    {session.activityPhase === "waiting-input" && onToggleMuteSession ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        title="Mute this waiting session from Needs You & attention alerts"
+                        onClick={() => onToggleMuteSession(session.sessionId)}
+                      >
+                        Mute
                       </button>
                     ) : null}
                   </div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { CockpitClient } from "../api/client";
 import { gitStatusBadge, splitFilePath } from "../domain/gitStatusBadge";
 import type {
@@ -11,6 +11,19 @@ import { DiffViewer, type DiffLineReference } from "./DiffViewer";
 import { Tooltip } from "./Tooltip";
 
 type DiffSidebarTab = "files" | "commits";
+
+const LARGE_COMMIT_FILE_THRESHOLD = 6;
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  const tagName = target.tagName;
+  return tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT";
+}
 
 interface DiffWorkspaceProps {
   readonly inspectPath: string;
@@ -61,66 +74,96 @@ export function DiffWorkspace({
     setShowCommitDetails(false);
   }, [inspectPath, inspection]);
 
-  const exitCommitMode = (): void => {
+  const exitCommitMode = useCallback((): void => {
     commitSeqRef.current++;
     setSelectedCommitHash(null);
     setCommitState(null);
     setSelectedCommitFile(null);
     setCommitFileState(null);
     setShowCommitDetails(false);
-  };
+  }, []);
 
-  const handleSelectCommit = (commitHash: string): void => {
-    const requestSeq = ++commitSeqRef.current;
-    setSelectedCommitHash(commitHash);
-    setSelectedCommitFile(null);
-    setCommitFileState(null);
-    setShowCommitDetails(false);
-    setCommitState({ status: "loading" });
-    setSidebarTab("files");
+  const handleSelectCommitFile = useCallback(
+    (filePath: string | null, commitHashOverride?: string): void => {
+      const activeHash = commitHashOverride ?? selectedCommitHash;
+      if (!activeHash) {
+        return;
+      }
+      setSelectedCommitFile(filePath);
+      if (!filePath) {
+        setCommitFileState(null);
+        return;
+      }
+      const requestSeq = ++commitSeqRef.current;
+      setCommitFileState({ status: "loading" });
+      client
+        .fetchCommitDetails(inspectPath, activeHash, filePath)
+        .then((details) => {
+          if (commitSeqRef.current === requestSeq) {
+            setCommitFileState({ status: "success", data: details });
+          }
+        })
+        .catch((error: unknown) => {
+          if (commitSeqRef.current === requestSeq) {
+            const message =
+              error instanceof Error ? error.message : "Failed to inspect commit file diff";
+            setCommitFileState({ status: "error", message });
+          }
+        });
+    },
+    [client, inspectPath, selectedCommitHash],
+  );
 
-    client
-      .fetchCommitDetails(inspectPath, commitHash)
-      .then((details) => {
-        if (commitSeqRef.current === requestSeq) {
-          setCommitState({ status: "success", data: details });
-        }
-      })
-      .catch((error: unknown) => {
-        if (commitSeqRef.current === requestSeq) {
-          const message =
-            error instanceof Error ? error.message : "Failed to inspect commit";
-          setCommitState({ status: "error", message });
-        }
-      });
-  };
-
-  const handleSelectCommitFile = (filePath: string | null): void => {
-    if (!selectedCommitHash) {
-      return;
-    }
-    setSelectedCommitFile(filePath);
-    if (!filePath) {
+  const handleSelectCommit = useCallback(
+    (commitHash: string): void => {
+      const requestSeq = ++commitSeqRef.current;
+      setSelectedCommitHash(commitHash);
+      setSelectedCommitFile(null);
       setCommitFileState(null);
-      return;
-    }
-    const requestSeq = ++commitSeqRef.current;
-    setCommitFileState({ status: "loading" });
-    client
-      .fetchCommitDetails(inspectPath, selectedCommitHash, filePath)
-      .then((details) => {
-        if (commitSeqRef.current === requestSeq) {
-          setCommitFileState({ status: "success", data: details });
-        }
-      })
-      .catch((error: unknown) => {
-        if (commitSeqRef.current === requestSeq) {
-          const message =
-            error instanceof Error ? error.message : "Failed to inspect commit file diff";
-          setCommitFileState({ status: "error", message });
-        }
-      });
-  };
+      setShowCommitDetails(false);
+      setCommitState({ status: "loading" });
+      setSidebarTab("files");
+
+      client
+        .fetchCommitDetails(inspectPath, commitHash)
+        .then((details) => {
+          if (commitSeqRef.current !== requestSeq) {
+            return;
+          }
+          setCommitState({ status: "success", data: details });
+
+          const isLargeCommit =
+            details.files.length > LARGE_COMMIT_FILE_THRESHOLD || details.diffTruncated;
+          const firstFile = details.files[0];
+          if (isLargeCommit && firstFile) {
+            setSelectedCommitFile(firstFile.path);
+            setCommitFileState({ status: "loading" });
+            client
+              .fetchCommitDetails(inspectPath, commitHash, firstFile.path)
+              .then((fileDetails) => {
+                if (commitSeqRef.current === requestSeq) {
+                  setCommitFileState({ status: "success", data: fileDetails });
+                }
+              })
+              .catch((error: unknown) => {
+                if (commitSeqRef.current === requestSeq) {
+                  const message =
+                    error instanceof Error ? error.message : "Failed to inspect commit file diff";
+                  setCommitFileState({ status: "error", message });
+                }
+              });
+          }
+        })
+        .catch((error: unknown) => {
+          if (commitSeqRef.current === requestSeq) {
+            const message =
+              error instanceof Error ? error.message : "Failed to inspect commit";
+            setCommitState({ status: "error", message });
+          }
+        });
+    },
+    [client, inspectPath],
+  );
 
   const isCommitMode = Boolean(selectedCommitHash && commitState);
   const currentCommitIdx = selectedCommitHash
@@ -137,6 +180,90 @@ export function DiffWorkspace({
 
   const commitFiles = commitState?.status === "success" ? commitState.data.files : [];
   const activeFilesCount = isCommitMode ? commitFiles.length : inspection.files.length;
+
+  useEffect(() => {
+    const handleDiffKeyDown = (event: KeyboardEvent): void => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      if (isEditableKeyboardTarget(event.target)) {
+        return;
+      }
+
+      if (event.key === "ArrowLeft") {
+        if (!isCommitMode) {
+          return;
+        }
+        event.preventDefault();
+        if (newerCommit) {
+          handleSelectCommit(newerCommit.hash);
+        } else {
+          exitCommitMode();
+        }
+        return;
+      }
+
+      if (event.key === "ArrowRight") {
+        if (isCommitMode && olderCommit) {
+          event.preventDefault();
+          handleSelectCommit(olderCommit.hash);
+          return;
+        }
+        const latestCommit = inspection.commits[0];
+        if (!isCommitMode && latestCommit) {
+          event.preventDefault();
+          handleSelectCommit(latestCommit.hash);
+        }
+        return;
+      }
+
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        const filePaths = isCommitMode
+          ? commitFiles.map((fileItem) => fileItem.path)
+          : inspection.files.map((fileItem) => fileItem.path);
+        if (filePaths.length === 0) {
+          return;
+        }
+        event.preventDefault();
+
+        const currentPath = isCommitMode ? selectedCommitFile : selectedFile;
+        const currentIndex = currentPath ? filePaths.indexOf(currentPath) : -1;
+        let nextIndex: number;
+        if (currentIndex === -1) {
+          nextIndex = event.key === "ArrowDown" ? 0 : filePaths.length - 1;
+        } else if (event.key === "ArrowDown") {
+          nextIndex = Math.min(filePaths.length - 1, currentIndex + 1);
+        } else {
+          nextIndex = Math.max(0, currentIndex - 1);
+        }
+        const nextPath = filePaths[nextIndex];
+        if (!nextPath) {
+          return;
+        }
+        if (isCommitMode) {
+          handleSelectCommitFile(nextPath);
+        } else {
+          onSelectFile(nextPath);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleDiffKeyDown);
+    return () => window.removeEventListener("keydown", handleDiffKeyDown);
+  }, [
+    commitFiles,
+    exitCommitMode,
+    handleSelectCommit,
+    handleSelectCommitFile,
+    inspection.commits,
+    inspection.files,
+    isCommitMode,
+    newerCommit,
+    olderCommit,
+    onSelectFile,
+    selectedCommitFile,
+    selectedFile,
+  ]);
 
   const activeDiffText = isCommitMode
     ? selectedCommitFile && commitFileState?.status === "success"
@@ -416,7 +543,7 @@ export function DiffWorkspace({
                   type="button"
                   className="btn"
                   aria-label="Newer commit"
-                  title="Newer commit"
+                  title="Newer commit (Alt+←)"
                   disabled={!newerCommit}
                   onClick={() => {
                     if (newerCommit) {
@@ -435,7 +562,7 @@ export function DiffWorkspace({
                   type="button"
                   className="btn"
                   aria-label="Older commit"
-                  title="Older commit"
+                  title="Older commit (Alt+→)"
                   disabled={!olderCommit}
                   onClick={() => {
                     if (olderCommit) {

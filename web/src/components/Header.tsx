@@ -28,6 +28,7 @@ interface HeaderProps {
   readonly collapsed?: boolean;
   readonly alertsEnabled?: boolean;
   readonly waitingAgentsCount?: number;
+  readonly freshWaitingAgentsCount?: number;
   readonly isRefreshing: boolean;
   readonly isLiveConnected?: boolean;
   readonly onSelectTab: (tab: ActiveTab) => void;
@@ -52,6 +53,7 @@ export function Header({
   collapsed = false,
   alertsEnabled = false,
   waitingAgentsCount = 0,
+  freshWaitingAgentsCount = 0,
   isRefreshing,
   isLiveConnected = false,
   onSelectTab,
@@ -98,6 +100,7 @@ export function Header({
     (sum, repo) => sum + repo.openPrs,
     0,
   );
+  const needsYouBadgeCount = partition.needsYouCount + freshWaitingAgentsCount;
   const workspaceSessions = radar
     ? radar.sessions.filter((session) => session.belongsToWorkspace)
     : [];
@@ -153,8 +156,8 @@ export function Header({
         label: "Needs You",
         shortcut: "1",
         icon: <InboxIcon />,
-        badgeCount: partition.needsYouCount,
-        badgeTone: partition.needsYouCount > 0 ? "alert" : "neutral",
+        badgeCount: needsYouBadgeCount,
+        badgeTone: needsYouBadgeCount > 0 ? "alert" : "neutral",
       },
       {
         tab: "radar",
@@ -397,12 +400,12 @@ export function Header({
             <span className="sidebar-nav-meta">
               <span
                 className={
-                  partition.needsYouCount > 0
+                  needsYouBadgeCount > 0
                     ? "sidebar-count sidebar-count-alert"
                     : "sidebar-count"
                 }
               >
-                {partition.needsYouCount}
+                {needsYouBadgeCount}
               </span>
               <span className="sidebar-shortcut">1</span>
             </span>

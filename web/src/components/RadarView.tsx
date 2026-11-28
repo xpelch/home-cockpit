@@ -133,6 +133,9 @@ interface RadarViewProps {
     permissionMode?: PermissionMode,
   ) => Promise<void> | void;
   readonly onUpdateAutoCompact?: (session: AgentSession, percent: number) => void;
+  readonly sessionPrefs?: SessionPreferences;
+  readonly onTogglePinSession?: (sessionId: string) => void;
+  readonly onToggleMuteSession?: (sessionId: string) => void;
 }
 
 const initialSessionLimit = 40;
@@ -788,6 +791,9 @@ export function RadarView({
   onBatchCompactSessions,
   onBatchSteerSessions,
   onUpdateAutoCompact,
+  sessionPrefs: controlledSessionPrefs,
+  onTogglePinSession,
+  onToggleMuteSession,
 }: RadarViewProps): ReactNode {
   const [scope, setScope] = useState<RadarScopeFilter>("workspace");
   const [harnessFilter, setHarnessFilter] = useState<RadarHarnessFilter>("all");
@@ -821,7 +827,10 @@ export function RadarView({
   const [steerPermissionMode, setSteerPermissionMode] = useState<PermissionMode>(() =>
     readSteerPermissionMode(),
   );
-  const [sessionPrefs, setSessionPrefs] = useState<SessionPreferences>(() => readSessionPrefs());
+  const [internalSessionPrefs, setInternalSessionPrefs] = useState<SessionPreferences>(() =>
+    readSessionPrefs(),
+  );
+  const sessionPrefs = controlledSessionPrefs ?? internalSessionPrefs;
   const [selectedFleetIds, setSelectedFleetIds] = useState<ReadonlySet<string>>(() => new Set());
   const [showBroadcastBar, setShowBroadcastBar] = useState<boolean>(false);
   const [broadcastPrompt, setBroadcastPrompt] = useState<string>("");
@@ -833,8 +842,23 @@ export function RadarView({
     writeSteerPermissionMode(nextMode);
   };
 
-  const updateSessionPrefs = (nextPrefs: SessionPreferences): void => {
-    setSessionPrefs(nextPrefs);
+  const handleTogglePin = (sessionId: string): void => {
+    if (onTogglePinSession) {
+      onTogglePinSession(sessionId);
+      return;
+    }
+    const nextPrefs = togglePinnedSession(sessionPrefs, sessionId);
+    setInternalSessionPrefs(nextPrefs);
+    writeSessionPrefs(nextPrefs);
+  };
+
+  const handleToggleMute = (sessionId: string): void => {
+    if (onToggleMuteSession) {
+      onToggleMuteSession(sessionId);
+      return;
+    }
+    const nextPrefs = toggleMutedSession(sessionPrefs, sessionId);
+    setInternalSessionPrefs(nextPrefs);
     writeSessionPrefs(nextPrefs);
   };
 
@@ -1685,20 +1709,14 @@ export function RadarView({
                           ? "Unpin session"
                           : "Pin session",
                         active: pinnedSet.has(activeSession.sessionId),
-                        onSelect: () =>
-                          updateSessionPrefs(
-                            togglePinnedSession(sessionPrefs, activeSession.sessionId),
-                          ),
+                        onSelect: () => handleTogglePin(activeSession.sessionId),
                       },
                       {
                         id: "mute-session",
                         label: mutedSet.has(activeSession.sessionId)
                           ? "Unmute session"
                           : "Mute session",
-                        onSelect: () =>
-                          updateSessionPrefs(
-                            toggleMutedSession(sessionPrefs, activeSession.sessionId),
-                          ),
+                        onSelect: () => handleToggleMute(activeSession.sessionId),
                       },
                     ]}
                   />
