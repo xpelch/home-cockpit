@@ -6,6 +6,8 @@ interface ContextBarProps {
   readonly sectionLabel: string;
   readonly detailLabel?: string | null;
   readonly focusMode?: boolean;
+  readonly masterCollapsed?: boolean;
+  readonly masterLabel?: string;
   readonly fileConflictsCount?: number;
   readonly waitingAgentsCount: number;
   readonly runningAgentsCount: number;
@@ -13,6 +15,7 @@ interface ContextBarProps {
   readonly onGoHome: () => void;
   readonly onClearDetail?: () => void;
   readonly onToggleFocusMode?: () => void;
+  readonly onToggleMasterCollapsed?: () => void;
   readonly onJumpToConflicts?: () => void;
   readonly onJumpToWaitingAgents: () => void;
   readonly onJumpToActiveAgents: () => void;
@@ -25,6 +28,8 @@ export function ContextBar({
   sectionLabel,
   detailLabel,
   focusMode = false,
+  masterCollapsed = false,
+  masterLabel,
   fileConflictsCount = 0,
   waitingAgentsCount,
   runningAgentsCount,
@@ -32,6 +37,7 @@ export function ContextBar({
   onGoHome,
   onClearDetail,
   onToggleFocusMode,
+  onToggleMasterCollapsed,
   onJumpToConflicts,
   onJumpToWaitingAgents,
   onJumpToActiveAgents,
@@ -49,6 +55,16 @@ export function ContextBar({
             title="Show sidebar navigation (f)"
           >
             Show sidebar
+          </button>
+        ) : null}
+        {masterCollapsed && onToggleMasterCollapsed ? (
+          <button
+            type="button"
+            className="btn context-focus-btn"
+            onClick={onToggleMasterCollapsed}
+            title="Show list pane (])"
+          >
+            Show {masterLabel ?? "list"}
           </button>
         ) : null}
         <button

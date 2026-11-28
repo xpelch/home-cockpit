@@ -31,6 +31,8 @@ interface NotesArchiveViewProps {
   readonly searchQuery: string;
   readonly masterWidth?: number;
   readonly masterResizeHandle?: ReactNode;
+  readonly masterCollapsed?: boolean;
+  readonly onToggleMasterCollapsed?: () => void;
   readonly onSearchChange: (value: string) => void;
   readonly onOpenEditor: (targetPath: string) => void;
   readonly onRestoreItem: (kind: "ticket" | "handoff", itemId: string) => void;
@@ -43,6 +45,8 @@ export function NotesArchiveView({
   searchQuery,
   masterWidth,
   masterResizeHandle,
+  masterCollapsed = false,
+  onToggleMasterCollapsed,
   onSearchChange,
   onOpenEditor,
   onRestoreItem,
@@ -99,17 +103,38 @@ export function NotesArchiveView({
   const showArchiveSection = filterMode !== "notes";
 
   return (
-    <div className="split-workspace" style={splitStyle}>
-      <div className="master-pane">
-        <div className="master-pane-header">
-          <div className="master-pane-title-row">
-            <h2 id="notes-heading" className="master-pane-title">
-              Notes &amp; Archive
-            </h2>
-            <span className="ledger-row-note" style={{ margin: 0 }}>
-              {filteredNotes.length} notes · {filteredArchive.length} archived
-            </span>
-          </div>
+    <div
+      className={
+        masterCollapsed
+          ? "split-workspace split-workspace-master-hidden"
+          : "split-workspace"
+      }
+      style={masterCollapsed ? undefined : splitStyle}
+    >
+      {!masterCollapsed ? (
+        <div className="master-pane">
+          <div className="master-pane-header">
+            <div className="master-pane-title-row">
+              <h2 id="notes-heading" className="master-pane-title">
+                Notes &amp; Archive
+              </h2>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <span className="ledger-row-note" style={{ margin: 0 }}>
+                  {filteredNotes.length} notes · {filteredArchive.length} archived
+                </span>
+                {onToggleMasterCollapsed ? (
+                  <button
+                    type="button"
+                    aria-label="Hide notes list"
+                    title="Hide list pane (])"
+                    className="btn master-collapse-btn"
+                    onClick={onToggleMasterCollapsed}
+                  >
+                    «
+                  </button>
+                ) : null}
+              </span>
+            </div>
 
           <input
             type="search"
@@ -239,9 +264,10 @@ export function NotesArchiveView({
             </>
           ) : null}
         </div>
-      </div>
+        </div>
+      ) : null}
 
-      {masterResizeHandle}
+      {!masterCollapsed ? masterResizeHandle : null}
 
       <div className="detail-pane">
         {!activeNote ? (

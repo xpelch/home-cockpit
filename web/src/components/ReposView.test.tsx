@@ -386,14 +386,19 @@ describe("ReposView", () => {
       />,
     );
 
+    const commitsTab = await screen.findByRole("tab", { name: "Commits (2)" });
+    await user.click(commitsTab);
+
     const commitBtn = await screen.findByRole("button", {
       name: /31d640f9c.*Merge branch 'claude\/qol-entrant-cure'/i,
     });
     await user.click(commitBtn);
 
     expect(fetchCommitDetails).toHaveBeenCalledWith("D:/Games/fire_red_project", hash1);
-    expect(await screen.findByText("Merge commit")).toBeVisible();
-    expect(screen.getByText("Commit 1 / 2")).toBeVisible();
+    const filesTab = await screen.findByRole("tab", { name: "Files (2)" });
+    expect(filesTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Merge")).toBeVisible();
+    expect(screen.getByText("1 / 2")).toBeVisible();
     expect(container.querySelector(".diff-line-add")).toHaveTextContent("+entrant_cure();");
 
     await user.click(screen.getByRole("button", { name: /cure_test\.cpp/i }));
@@ -405,12 +410,20 @@ describe("ReposView", () => {
     expect(await screen.findByText(/EXPECT_TRUE/)).toBeVisible();
     expect(container.querySelector(".diff-line-add")).toHaveTextContent("+EXPECT_TRUE(cured);");
 
-    await user.click(screen.getByRole("button", { name: "Older →" }));
+    await user.click(screen.getByRole("button", { name: "Older commit" }));
     expect(fetchCommitDetails).toHaveBeenCalledWith("D:/Games/fire_red_project", hash2);
-    expect(await screen.findByText("Commit 2 / 2")).toBeVisible();
+    expect(await screen.findByText("2 / 2")).toBeVisible();
     expect(container.querySelector(".diff-line-add")).toHaveTextContent('+"digest": "v2"');
 
-    await user.click(screen.getByRole("button", { name: "← Working tree" }));
+    await user.click(screen.getByRole("button", { name: /Details/i }));
+    expect(screen.getByText(/Claude · 2 days ago · 1 changed file/i)).toBeVisible();
+
+    const backButtons = screen.getAllByRole("button", { name: "← Working tree" });
+    const firstBack = backButtons[0];
+    expect(firstBack).toBeDefined();
+    if (firstBack) {
+      await user.click(firstBack);
+    }
     expect(screen.getByText(/No diff lines to display for this working tree/i)).toBeVisible();
   });
 });

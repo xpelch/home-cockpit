@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { CockpitClient } from "../api/client";
-import { gitStatusBadge, splitFilePath } from "../domain/gitStatusBadge";
 import { useResizableWidth } from "../domain/useResizableWidth";
 import type {
   AgentSession,
   AsyncState,
-  CommitDetails,
   FileDiffPreview,
   OpenTerminalInput,
   RadarSnapshot,
@@ -14,8 +12,8 @@ import type {
   WorktreeStatus,
 } from "../domain/types";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
-import { CommitInspectorPanel } from "./CommitInspectorPanel";
-import { DiffViewer, type DiffLineReference } from "./DiffViewer";
+import type { DiffLineReference } from "./DiffViewer";
+import { DiffWorkspace } from "./DiffWorkspace";
 import { InlineMarkdown } from "./MarkdownPreview";
 import { ResizeHandle } from "./ResizeHandle";
 import { Tooltip } from "./Tooltip";
@@ -35,6 +33,8 @@ interface ReposViewProps {
   readonly onSelectPath?: (path: string) => void;
   readonly masterWidth?: number;
   readonly masterResizeHandle?: ReactNode;
+  readonly masterCollapsed?: boolean;
+  readonly onToggleMasterCollapsed?: () => void;
   readonly onOpenEditor: (targetPath: string) => void;
   readonly onOpenTerminal: (input: OpenTerminalInput) => void;
   readonly onGitFetch: (repoName: string) => void;
@@ -161,6 +161,8 @@ export function ReposView({
   onSelectPath,
   masterWidth,
   masterResizeHandle,
+  masterCollapsed = false,
+  onToggleMasterCollapsed,
   onOpenEditor,
   onOpenTerminal,
   onGitFetch,
@@ -177,7 +179,7 @@ export function ReposView({
   const [internalSelectedPath, setInternalSelectedPath] = useState<string | null>(null);
   const [pendingRemovePath, setPendingRemovePath] = useState<string | null>(null);
   const [showFilesSidebar, setShowFilesSidebar] = useState<boolean>(true);
-  const diffSidebarResize = useResizableWidth("home-cockpit-diff-sidebar-width", 200, 150, 420);
+  const diffSidebarResize = useResizableWidth("home-cockpit-diff-sidebar-width", 235, 170, 440);
 
   const selectedPath =
     controlledSelectedPath !== undefined ? controlledSelectedPath : internalSelectedPath;
@@ -193,15 +195,8 @@ export function ReposView({
   const [fileDiffState, setFileDiffState] = useState<AsyncState<FileDiffPreview> | null>(
     null,
   );
-  const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null);
-  const [commitState, setCommitState] = useState<AsyncState<CommitDetails> | null>(null);
-  const [selectedCommitFile, setSelectedCommitFile] = useState<string | null>(null);
-  const [commitFileState, setCommitFileState] = useState<AsyncState<CommitDetails> | null>(
-    null,
-  );
   const pendingFileSelectRef = useRef<string | null>(null);
   const inspectSeqRef = useRef<number>(0);
-  const commitSeqRef = useRef<number>(0);
 
   const sortedRepos = useMemo(() => [...repos].sort(compareRepos), [repos]);
   const attentionRepos = sortedRepos.filter(repoNeedsAttention);
@@ -293,14 +288,9 @@ export function ReposView({
       return;
     }
     const requestSeq = ++inspectSeqRef.current;
-    commitSeqRef.current++;
     setInspectState({ status: "loading" });
     setSelectedFile(null);
     setFileDiffState(null);
-    setSelectedCommitHash(null);
-    setCommitState(null);
-    setSelectedCommitFile(null);
-    setCommitFileState(null);
     client
       .fetchGitInspect(activeInspectPath, activeBaseBranch)
       .then((inspection) => {
@@ -341,69 +331,8 @@ export function ReposView({
     loadInspection();
   }, [loadInspection]);
 
-  const clearCommitSelection = (): void => {
-    commitSeqRef.current++;
-    setSelectedCommitHash(null);
-    setCommitState(null);
-    setSelectedCommitFile(null);
-    setCommitFileState(null);
-  };
-
   const handleSelectFile = (filePath: string | null): void => {
-    clearCommitSelection();
     loadFileDiff(activeInspectPath, filePath);
-  };
-
-  const handleSelectCommit = (commitHash: string): void => {
-    if (!activeInspectPath) {
-      return;
-    }
-    const requestSeq = ++commitSeqRef.current;
-    setSelectedCommitHash(commitHash);
-    setSelectedCommitFile(null);
-    setCommitFileState(null);
-    setCommitState({ status: "loading" });
-    client
-      .fetchCommitDetails(activeInspectPath, commitHash)
-      .then((details) => {
-        if (commitSeqRef.current === requestSeq) {
-          setCommitState({ status: "success", data: details });
-        }
-      })
-      .catch((error: unknown) => {
-        if (commitSeqRef.current === requestSeq) {
-          const message =
-            error instanceof Error ? error.message : "Failed to inspect commit";
-          setCommitState({ status: "error", message });
-        }
-      });
-  };
-
-  const handleSelectCommitFile = (filePath: string | null): void => {
-    if (!activeInspectPath || !selectedCommitHash) {
-      return;
-    }
-    setSelectedCommitFile(filePath);
-    if (!filePath) {
-      setCommitFileState(null);
-      return;
-    }
-    const requestSeq = ++commitSeqRef.current;
-    setCommitFileState({ status: "loading" });
-    client
-      .fetchCommitDetails(activeInspectPath, selectedCommitHash, filePath)
-      .then((details) => {
-        if (commitSeqRef.current === requestSeq) {
-          setCommitFileState({ status: "success", data: details });
-        }
-      })
-      .catch((error: unknown) => {
-        if (commitSeqRef.current === requestSeq) {
-          const message =
-            error instanceof Error ? error.message : "Failed to inspect commit file diff";
-          setCommitFileState({ status: "error", message });
-        }
-      });
   };
 
   const handleJumpToConflict = (targetPath: string, filePath: string): void => {
@@ -452,36 +381,44 @@ export function ReposView({
     });
   };
 
-  const activeDiffText =
-    selectedFile && fileDiffState?.status === "success"
-      ? fileDiffState.data.diff
-      : inspectState.status === "success"
-        ? inspectState.data.diff
-        : "";
-
-  const activeDiffTruncated =
-    selectedFile && fileDiffState?.status === "success"
-      ? fileDiffState.data.truncated
-      : inspectState.status === "success"
-        ? inspectState.data.diffTruncated
-        : false;
-
   const splitStyle: CSSProperties | undefined = masterWidth
     ? { "--master-width": `${masterWidth}px` }
     : undefined;
 
   return (
-    <section aria-labelledby="repos-heading" className="split-workspace" style={splitStyle}>
-      <div className="master-pane">
-        <div className="master-pane-header">
-          <div className="master-pane-title-row">
-            <h2 id="repos-heading" className="master-pane-title">
-              Repositories &amp; Worktrees
-            </h2>
-            <span className="ledger-row-note" style={{ margin: 0 }}>
-              {visibleRepos.length} / {repos.length}
-            </span>
-          </div>
+    <section
+      aria-labelledby="repos-heading"
+      className={
+        masterCollapsed
+          ? "split-workspace split-workspace-master-hidden"
+          : "split-workspace"
+      }
+      style={masterCollapsed ? undefined : splitStyle}
+    >
+      {!masterCollapsed ? (
+        <div className="master-pane">
+          <div className="master-pane-header">
+            <div className="master-pane-title-row">
+              <h2 id="repos-heading" className="master-pane-title">
+                Repositories &amp; Worktrees
+              </h2>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <span className="ledger-row-note" style={{ margin: 0 }}>
+                  {visibleRepos.length} / {repos.length}
+                </span>
+                {onToggleMasterCollapsed ? (
+                  <button
+                    type="button"
+                    aria-label="Hide repositories list"
+                    title="Hide list pane (])"
+                    className="btn master-collapse-btn"
+                    onClick={onToggleMasterCollapsed}
+                  >
+                    «
+                  </button>
+                ) : null}
+              </span>
+            </div>
 
           {repos.length > 0 ? (
             <>
@@ -713,9 +650,14 @@ export function ReposView({
             })
           )}
         </div>
-      </div>
+        </div>
+      ) : (
+        <h2 id="repos-heading" className="sr-only">
+          Repositories &amp; Worktrees
+        </h2>
+      )}
 
-      {masterResizeHandle}
+      {!masterCollapsed ? masterResizeHandle : null}
 
       <div className="detail-pane">
         {!activeTarget ? (
@@ -938,181 +880,51 @@ export function ReposView({
                   </button>
                 </div>
 
-                <div
-                  className={showFilesSidebar ? "diff-split-grid" : "diff-split-grid diff-split-grid-hidden"}
-                  style={{ "--diff-sidebar-width": `${diffSidebarResize.width}px` }}
-                >
-                  {showFilesSidebar ? (
-                    <>
-                      <div className="diff-sidebar">
-                        <div className="section-heading" style={{ marginTop: 0 }}>
-                          <span>Changed files</span>
-                          <span>{inspectState.data.files.length}</span>
-                        </div>
-
-                        {inspectState.data.files.length === 0 ? (
-                          <p className="ledger-row-note">Clean working tree.</p>
-                        ) : (
-                          <div className="changed-file-list">
-                            <button
-                              type="button"
-                              className={
-                                selectedFile === null && !selectedCommitHash
-                                  ? "changed-file-btn changed-file-btn-active"
-                                  : "changed-file-btn"
-                              }
-                              onClick={() => handleSelectFile(null)}
-                            >
-                              All uncommitted diff
-                            </button>
-                            {inspectState.data.files.map((changedFile) => {
-                              const badge = gitStatusBadge(changedFile.kind);
-                              const split = splitFilePath(changedFile.path);
-                              return (
-                                <Tooltip key={changedFile.path} content={`${badge.label}: ${changedFile.path}`}>
-                                  <button
-                                    type="button"
-                                    className={
-                                      !selectedCommitHash && selectedFile === changedFile.path
-                                        ? "changed-file-btn changed-file-btn-active"
-                                        : "changed-file-btn"
-                                    }
-                                    onClick={() => handleSelectFile(changedFile.path)}
-                                  >
-                                    <span className={`git-letter-badge git-letter-${badge.tone}`}>
-                                      {badge.letter}
-                                    </span>
-                                    <span className="changed-file-info">
-                                      <span className="changed-file-path">{split.basename}</span>
-                                      {split.directory ? (
-                                        <span className="changed-file-dir">{split.directory}</span>
-                                      ) : null}
-                                    </span>
-                                  </button>
-                                </Tooltip>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {inspectState.data.commits.length > 0 ? (
-                          <div style={{ marginTop: "16px" }}>
-                            <div className="section-heading" style={{ marginTop: 0 }}>
-                              <span>Recent commits</span>
-                              <span>{inspectState.data.commits.length}</span>
-                            </div>
-                            <div className="commit-list">
-                              {inspectState.data.commits.map((commit) => {
-                                const isCommitSelected = selectedCommitHash === commit.hash;
-                                return (
-                                  <button
-                                    key={commit.hash}
-                                    type="button"
-                                    aria-pressed={isCommitSelected}
-                                    className={
-                                      isCommitSelected
-                                        ? "commit-row commit-row-btn commit-row-active"
-                                        : "commit-row commit-row-btn"
-                                    }
-                                    onClick={() => handleSelectCommit(commit.hash)}
-                                  >
-                                    <div className="ledger-row-meta" style={{ marginBottom: 0 }}>
-                                      <span className="code-chip">{commit.shortHash}</span>
-                                      <span className="ledger-row-note" style={{ margin: 0 }}>
-                                        {commit.relativeTime}
-                                      </span>
-                                    </div>
-                                    <div className="commit-subject">{commit.subject}</div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ) : null}
-                      </div>
-
-                      <ResizeHandle
-                        label="Resize changed files pane"
-                        width={diffSidebarResize.width}
-                        minWidth={150}
-                        maxWidth={420}
-                        isDragging={diffSidebarResize.isDragging}
-                        onPointerDown={diffSidebarResize.startResize}
-                        onStep={diffSidebarResize.adjustBy}
-                        onReset={diffSidebarResize.resetWidth}
-                      />
-                    </>
-                  ) : null}
-
-                  <div className="diff-main">
-                    {selectedCommitHash && commitState ? (
-                      <CommitInspectorPanel
-                        commits={inspectState.data.commits}
-                        selectedCommitHash={selectedCommitHash}
-                        commitState={commitState}
-                        selectedCommitFile={selectedCommitFile}
-                        commitFileState={commitFileState}
-                        onSelectCommit={handleSelectCommit}
-                        onSelectCommitFile={handleSelectCommitFile}
-                        onBackToWorkingTree={clearCommitSelection}
-                        onCopyHash={
-                          onCopyText
-                            ? (hash) => onCopyText(hash, `Copied commit ${hash.slice(0, 7)}`)
-                            : undefined
-                        }
-                        onCommentLine={(lineRef: DiffLineReference) => {
-                          const targetSessions = findPathSessions(
-                            activeTarget.path,
-                            activeTarget.repo.name,
-                            activeTarget.kind === "repo",
-                            radar,
-                          );
-                          const primary = targetSessions[0];
-                          const draftText = `Review \`${lineRef.file}:${lineRef.line}\` (commit ${selectedCommitHash.slice(0, 7)}): `;
-                          if (primary && onSteerSessionWithDraft) {
-                            onSteerSessionWithDraft(primary.sessionId, draftText);
-                            return;
-                          }
-                          onCopyText?.(
-                            `${lineRef.file}:${lineRef.line}`,
-                            `Copied ${lineRef.file}:${lineRef.line}`,
-                          );
-                        }}
-                      />
-                    ) : fileDiffState?.status === "loading" ? (
-                      <p className="ledger-row-note">Loading diff...</p>
-                    ) : fileDiffState?.status === "error" ? (
-                      <p className="ledger-row-note" style={{ color: "var(--hold)" }}>
-                        {fileDiffState.message}
-                      </p>
-                    ) : (
-                      <DiffViewer
-                        diff={activeDiffText}
-                        filePath={selectedFile ?? undefined}
-                        truncated={activeDiffTruncated}
-                        emptyMessage="No diff lines to display for this working tree."
-                        onCommentLine={(lineRef: DiffLineReference) => {
-                          const targetSessions = findPathSessions(
-                            activeTarget.path,
-                            activeTarget.repo.name,
-                            activeTarget.kind === "repo",
-                            radar,
-                          );
-                          const primary = targetSessions[0];
-                          const draftText = `Review \`${lineRef.file}:${lineRef.line}\`: `;
-                          if (primary && onSteerSessionWithDraft) {
-                            onSteerSessionWithDraft(primary.sessionId, draftText);
-                            return;
-                          }
-                          onCopyText?.(
-                            `${lineRef.file}:${lineRef.line}`,
-                            `Copied ${lineRef.file}:${lineRef.line}`,
-                          );
-                        }}
-                      />
-                    )}
-                  </div>
-                </div>
+                <DiffWorkspace
+                  inspectPath={activeTarget.path}
+                  inspection={inspectState.data}
+                  client={client}
+                  showSidebar={showFilesSidebar}
+                  sidebarWidth={diffSidebarResize.width}
+                  sidebarResizeHandle={
+                    <ResizeHandle
+                      label="Resize changed files pane"
+                      width={diffSidebarResize.width}
+                      minWidth={170}
+                      maxWidth={440}
+                      isDragging={diffSidebarResize.isDragging}
+                      onPointerDown={diffSidebarResize.startResize}
+                      onStep={diffSidebarResize.adjustBy}
+                      onReset={diffSidebarResize.resetWidth}
+                    />
+                  }
+                  selectedFile={selectedFile}
+                  fileDiffState={fileDiffState}
+                  allChangesLabel="All uncommitted diff"
+                  emptyWorkingTreeMessage="No diff lines to display for this working tree."
+                  onSelectFile={handleSelectFile}
+                  onCopyText={onCopyText}
+                  onCommentLine={(lineRef: DiffLineReference, commitHash?: string) => {
+                    const targetSessions = findPathSessions(
+                      activeTarget.path,
+                      activeTarget.repo.name,
+                      activeTarget.kind === "repo",
+                      radar,
+                    );
+                    const primary = targetSessions[0];
+                    const draftText = commitHash
+                      ? `Review \`${lineRef.file}:${lineRef.line}\` (commit ${commitHash.slice(0, 7)}): `
+                      : `Review \`${lineRef.file}:${lineRef.line}\`: `;
+                    if (primary && onSteerSessionWithDraft) {
+                      onSteerSessionWithDraft(primary.sessionId, draftText);
+                      return;
+                    }
+                    onCopyText?.(
+                      `${lineRef.file}:${lineRef.line}`,
+                      `Copied ${lineRef.file}:${lineRef.line}`,
+                    );
+                  }}
+                />
               </div>
             )}
           </div>

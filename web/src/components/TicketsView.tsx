@@ -20,6 +20,8 @@ interface TicketsViewProps {
   readonly selectedTicketKey: string | null;
   readonly masterWidth?: number;
   readonly masterResizeHandle?: ReactNode;
+  readonly masterCollapsed?: boolean;
+  readonly onToggleMasterCollapsed?: () => void;
   readonly onSearchChange: (value: string) => void;
   readonly onRepoFilterChange: (value: string) => void;
   readonly onStageFilterChange: (value: StageFilterValue) => void;
@@ -68,6 +70,8 @@ export function TicketsView({
   selectedTicketKey,
   masterWidth,
   masterResizeHandle,
+  masterCollapsed = false,
+  onToggleMasterCollapsed,
   onSearchChange,
   onRepoFilterChange,
   onStageFilterChange,
@@ -95,17 +99,39 @@ export function TicketsView({
     : undefined;
 
   return (
-    <section aria-labelledby="tickets-heading" className="split-workspace" style={splitStyle}>
-      <div className="master-pane">
-        <div className="master-pane-header">
-          <div className="master-pane-title-row">
-            <h2 id="tickets-heading" className="master-pane-title">
-              Tickets
-            </h2>
-            <span className="ledger-row-note" style={{ margin: 0 }}>
-              {filteredTickets.length} / {tickets.length}
-            </span>
-          </div>
+    <section
+      aria-labelledby="tickets-heading"
+      className={
+        masterCollapsed
+          ? "split-workspace split-workspace-master-hidden"
+          : "split-workspace"
+      }
+      style={masterCollapsed ? undefined : splitStyle}
+    >
+      {!masterCollapsed ? (
+        <div className="master-pane">
+          <div className="master-pane-header">
+            <div className="master-pane-title-row">
+              <h2 id="tickets-heading" className="master-pane-title">
+                Tickets
+              </h2>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <span className="ledger-row-note" style={{ margin: 0 }}>
+                  {filteredTickets.length} / {tickets.length}
+                </span>
+                {onToggleMasterCollapsed ? (
+                  <button
+                    type="button"
+                    aria-label="Hide tickets list"
+                    title="Hide list pane (])"
+                    className="btn master-collapse-btn"
+                    onClick={onToggleMasterCollapsed}
+                  >
+                    «
+                  </button>
+                ) : null}
+              </span>
+            </div>
 
           <input
             type="search"
@@ -226,9 +252,14 @@ export function TicketsView({
             })
           )}
         </div>
-      </div>
+        </div>
+      ) : (
+        <h2 id="tickets-heading" className="sr-only">
+          Tickets
+        </h2>
+      )}
 
-      {masterResizeHandle}
+      {!masterCollapsed ? masterResizeHandle : null}
 
       <div className="detail-pane">
         {activeTicket ? (

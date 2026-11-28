@@ -51,6 +51,7 @@ interface ToastState {
 
 const themeStorageKey = "home-cockpit-theme";
 const alertsStorageKey = "home-cockpit-alerts";
+const sidebarCollapsedStorageKey = "home-cockpit-sidebar-collapsed";
 const radarPollIntervalMs = 10000;
 
 function readInitialTheme(): ColorTheme {
@@ -59,6 +60,14 @@ function readInitialTheme(): ColorTheme {
     return stored === "dark" ? "dark" : "light";
   } catch {
     return "light";
+  }
+}
+
+function readInitialSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(sidebarCollapsedStorageKey) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -136,6 +145,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const [showCommandPalette, setShowCommandPalette] = useState<boolean>(false);
   const [showDailyDigest, setShowDailyDigest] = useState<boolean>(false);
   const [focusMode, setFocusMode] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
+  const [masterCollapsed, setMasterCollapsed] = useState<boolean>(false);
   const [isSavingDigest, setIsSavingDigest] = useState<boolean>(false);
   const [isLiveConnected, setIsLiveConnected] = useState<boolean>(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
@@ -164,6 +175,14 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       // Ignore storage failures in restricted contexts.
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(sidebarCollapsedStorageKey, sidebarCollapsed ? "1" : "0");
+    } catch {
+      // Ignore storage failures in restricted contexts.
+    }
+  }, [sidebarCollapsed]);
 
   const loadRadar = useCallback(async (): Promise<void> => {
     try {
@@ -413,6 +432,21 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       if (event.key === "f" || event.key === "F") {
         event.preventDefault();
         setFocusMode((current) => !current);
+        return;
+      }
+
+      if (event.key === "[") {
+        event.preventDefault();
+        setSidebarCollapsed((current) => !current);
+        return;
+      }
+
+      if (
+        event.key === "]" &&
+        (activeTab === "tickets" || activeTab === "repos" || activeTab === "archive")
+      ) {
+        event.preventDefault();
+        setMasterCollapsed((current) => !current);
         return;
       }
 
@@ -1075,6 +1109,15 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
         }}
         onSaveDecision={(input) => void handleSaveDecision(input)}
         onFixFailingCI={handleFixFailingCI}
+        onSubTabChange={
+          embedded
+            ? (nextSubTab) => {
+                if (nextSubTab === "diff") {
+                  setMasterCollapsed(true);
+                }
+              }
+            : undefined
+        }
         onInspectSession={(sessionId) => {
           setSelectedRadarSessionId(sessionId);
           setRadarViewMode("sessions");
@@ -1179,6 +1222,22 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       subtitle: "Hide or show the sidebar navigation for full-width diffs & boards",
       shortcut: "f",
       onSelect: () => setFocusMode((current) => !current),
+    },
+    {
+      id: "act-rail",
+      category: "Action",
+      title: sidebarCollapsed ? "Expand Navigation Sidebar" : "Collapse Sidebar to Icon Rail",
+      subtitle: "Compact the main sidebar down to a narrow 54px icon rail",
+      shortcut: "[",
+      onSelect: () => setSidebarCollapsed((current) => !current),
+    },
+    {
+      id: "act-master-pane",
+      category: "Action",
+      title: masterCollapsed ? "Show Master List Pane" : "Hide Master List Pane",
+      subtitle: "Expand the detail/diff pane to full width on Tickets, Repos & Notes",
+      shortcut: "]",
+      onSelect: () => setMasterCollapsed((current) => !current),
     },
     {
       id: "act-refresh",
@@ -1346,10 +1405,29 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     }
   }
 
+  const activeMasterLabel =
+    activeTab === "tickets"
+      ? "tickets"
+      : activeTab === "repos"
+        ? "repos"
+        : activeTab === "archive"
+          ? "notes"
+          : undefined;
+  const isSplitTab = Boolean(activeMasterLabel);
+  const shellClassName = focusMode
+    ? "workbench-shell workbench-shell-focus"
+    : sidebarCollapsed
+      ? "workbench-shell workbench-shell-rail"
+      : "workbench-shell";
+
   return (
     <div
-      className={focusMode ? "workbench-shell workbench-shell-focus" : "workbench-shell"}
-      style={{ "--sidebar-width": `${sidebarResize.width}px` }}
+      className={shellClassName}
+      style={
+        focusMode || sidebarCollapsed
+          ? undefined
+          : { "--sidebar-width": `${sidebarResize.width}px` }
+      }
     >
       {!focusMode ? (
         <>
@@ -1359,17 +1437,22 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
             radar={radar}
             activeTab={activeTab}
             theme={theme}
+            collapsed={sidebarCollapsed}
             alertsEnabled={alertsEnabled}
             waitingAgentsCount={waitingAgentsCount}
             isRefreshing={isRefreshing}
             isLiveConnected={isLiveConnected}
             onSelectTab={(tab) => {
               setSelectedTicketKey(null);
+              if (tab !== "tickets" && tab !== "repos" && tab !== "archive") {
+                setMasterCollapsed(false);
+              }
               setActiveTab(tab);
             }}
             onToggleTheme={() =>
               setTheme((current) => (current === "light" ? "dark" : "light"))
             }
+            onToggleCollapse={() => setSidebarCollapsed((current) => !current)}
             onToggleAlerts={() => void handleToggleAlerts()}
             onRefresh={handleRefreshAll}
             onSwitchWorkspace={(path) => void handleSwitchWorkspace(path)}
@@ -1384,16 +1467,18 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
             onToggleShortcutsHelp={() => setShowShortcutsHelp((current) => !current)}
           />
 
-          <ResizeHandle
-            label="Resize navigation sidebar"
-            width={sidebarResize.width}
-            minWidth={180}
-            maxWidth={400}
-            isDragging={sidebarResize.isDragging}
-            onPointerDown={sidebarResize.startResize}
-            onStep={sidebarResize.adjustBy}
-            onReset={sidebarResize.resetWidth}
-          />
+          {!sidebarCollapsed ? (
+            <ResizeHandle
+              label="Resize navigation sidebar"
+              width={sidebarResize.width}
+              minWidth={180}
+              maxWidth={400}
+              isDragging={sidebarResize.isDragging}
+              onPointerDown={sidebarResize.startResize}
+              onStep={sidebarResize.adjustBy}
+              onReset={sidebarResize.resetWidth}
+            />
+          ) : null}
         </>
       ) : null}
 
@@ -1403,6 +1488,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           sectionLabel={sectionLabels[activeTab]}
           detailLabel={breadcrumbDetail}
           focusMode={focusMode}
+          masterCollapsed={isSplitTab && masterCollapsed}
+          masterLabel={activeMasterLabel}
           fileConflictsCount={totalFileConflicts}
           waitingAgentsCount={waitingAgentsCount}
           runningAgentsCount={runningAgentsCount}
@@ -1413,6 +1500,9 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           }}
           onClearDetail={clearBreadcrumbDetail}
           onToggleFocusMode={() => setFocusMode((current) => !current)}
+          onToggleMasterCollapsed={
+            isSplitTab ? () => setMasterCollapsed((current) => !current) : undefined
+          }
           onJumpToConflicts={() => {
             setSelectedTicketKey(null);
             if (conflictRepos[0]) {
@@ -1590,6 +1680,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               selectedTicketKey={selectedTicketKey}
               masterWidth={masterResize.width}
               masterResizeHandle={masterResizeHandle}
+              masterCollapsed={masterCollapsed}
+              onToggleMasterCollapsed={() => setMasterCollapsed((current) => !current)}
               onSearchChange={setTicketQuery}
               onRepoFilterChange={setRepoFilter}
               onStageFilterChange={setStageFilter}
@@ -1607,6 +1699,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onSelectPath={setSelectedRepoPath}
               masterWidth={masterResize.width}
               masterResizeHandle={masterResizeHandle}
+              masterCollapsed={masterCollapsed}
+              onToggleMasterCollapsed={() => setMasterCollapsed((current) => !current)}
               onOpenEditor={(path) => void handleOpenEditor(path)}
               onOpenTerminal={(input) => void handleOpenTerminal(input)}
               onGitFetch={(repoName) => void handleGitFetch(repoName)}
@@ -1636,6 +1730,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               searchQuery={notesQuery}
               masterWidth={masterResize.width}
               masterResizeHandle={masterResizeHandle}
+              masterCollapsed={masterCollapsed}
+              onToggleMasterCollapsed={() => setMasterCollapsed((current) => !current)}
               onSearchChange={setNotesQuery}
               onOpenEditor={(path) => void handleOpenEditor(path)}
               onRestoreItem={(kind, itemId) => void handleRestoreItem(kind, itemId)}
@@ -1738,6 +1834,8 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               <div>Open Daily Engineering Digest</div>
               <div><kbd>f</kbd></div>
               <div>Toggle Focus Mode (hide sidebar)</div>
+              <div><kbd>[</kbd> / <kbd>]</kbd></div>
+              <div>Collapse icon rail / Collapse master list pane</div>
               <div><kbd>e</kbd> / <kbd>t</kbd> / <kbd>c</kbd></div>
               <div>Open VS Code / Terminal / Compact active target</div>
               <div><kbd>?</kbd></div>

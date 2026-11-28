@@ -25,12 +25,14 @@ interface HeaderProps {
   readonly radar: RadarSnapshot | null;
   readonly activeTab: ActiveTab;
   readonly theme: ColorTheme;
+  readonly collapsed?: boolean;
   readonly alertsEnabled?: boolean;
   readonly waitingAgentsCount?: number;
   readonly isRefreshing: boolean;
   readonly isLiveConnected?: boolean;
   readonly onSelectTab: (tab: ActiveTab) => void;
   readonly onToggleTheme: () => void;
+  readonly onToggleCollapse?: () => void;
   readonly onToggleAlerts?: () => void;
   readonly onRefresh: () => void;
   readonly onSwitchWorkspace: (path: string) => void;
@@ -47,12 +49,14 @@ export function Header({
   radar,
   activeTab,
   theme,
+  collapsed = false,
   alertsEnabled = false,
   waitingAgentsCount = 0,
   isRefreshing,
   isLiveConnected = false,
   onSelectTab,
   onToggleTheme,
+  onToggleCollapse,
   onToggleAlerts,
   onRefresh,
   onSwitchWorkspace,
@@ -135,22 +139,184 @@ export function Header({
     });
   }
 
+  if (collapsed) {
+    const railItems: readonly {
+      readonly tab: ActiveTab;
+      readonly label: string;
+      readonly shortcut: string;
+      readonly icon: ReactNode;
+      readonly badgeCount?: number;
+      readonly badgeTone?: "alert" | "ok" | "neutral";
+    }[] = [
+      {
+        tab: "needs-you",
+        label: "Needs You",
+        shortcut: "1",
+        icon: <InboxIcon />,
+        badgeCount: partition.needsYouCount,
+        badgeTone: partition.needsYouCount > 0 ? "alert" : "neutral",
+      },
+      {
+        tab: "radar",
+        label: "Agents",
+        shortcut: "2",
+        icon: <RadarIcon />,
+        badgeCount: workspaceSessions.length,
+        badgeTone: waitingAgentsCount > 0 ? "ok" : "neutral",
+      },
+      {
+        tab: "tickets",
+        label: "All Tickets",
+        shortcut: "3",
+        icon: <TicketIcon />,
+        badgeCount: snapshot.tickets.length,
+      },
+      {
+        tab: "repos",
+        label: "Repos & Worktrees",
+        shortcut: "4",
+        icon: <GitBranchIcon />,
+        badgeCount: snapshot.repos.length,
+      },
+      {
+        tab: "telemetry",
+        label: "Telemetry & Cost",
+        shortcut: "5",
+        icon: <ChartIcon />,
+      },
+      {
+        tab: "sweep",
+        label: "Sweep",
+        shortcut: "6",
+        icon: <SweepIcon />,
+        badgeCount: partition.sweepCount,
+      },
+      {
+        tab: "archive",
+        label: "Notes & Archive",
+        shortcut: "7",
+        icon: <ArchiveIcon />,
+        badgeCount: snapshot.notes.length + snapshot.archive.length,
+      },
+    ];
+
+    return (
+      <aside className="sidebar-rail sidebar-rail-collapsed" aria-label="Cockpit navigation">
+        {onToggleCollapse ? (
+          <Tooltip content="Expand sidebar ([)">
+            <button
+              type="button"
+              aria-label="Expand sidebar"
+              className="btn sidebar-icon-btn"
+              onClick={onToggleCollapse}
+            >
+              »
+            </button>
+          </Tooltip>
+        ) : null}
+
+        {onOpenNewLane ? (
+          <Tooltip content="New Lane (n)">
+            <button
+              type="button"
+              aria-label="+ New Lane"
+              className="btn btn-primary sidebar-icon-btn"
+              onClick={onOpenNewLane}
+            >
+              <PlusIcon />
+            </button>
+          </Tooltip>
+        ) : null}
+
+        <nav className="sidebar-rail-nav" role="tablist" aria-label="Cockpit views">
+          {railItems.map((item) => (
+            <Tooltip
+              key={item.tab}
+              content={`${item.label}${item.badgeCount ? ` (${item.badgeCount})` : ""} · ${item.shortcut}`}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-label={item.label}
+                aria-selected={activeTab === item.tab}
+                className="sidebar-rail-item"
+                onClick={() => onSelectTab(item.tab)}
+              >
+                {item.icon}
+                {item.badgeCount && item.badgeCount > 0 ? (
+                  <span
+                    className={
+                      item.badgeTone === "alert"
+                        ? "sidebar-rail-badge sidebar-rail-badge-alert"
+                        : item.badgeTone === "ok"
+                          ? "sidebar-rail-badge sidebar-rail-badge-ok"
+                          : "sidebar-rail-badge"
+                    }
+                  >
+                    {item.badgeCount > 99 ? "99+" : item.badgeCount}
+                  </span>
+                ) : null}
+              </button>
+            </Tooltip>
+          ))}
+        </nav>
+
+        <div className="sidebar-rail-footer">
+          <Tooltip content="Refresh snapshot (r)">
+            <button
+              type="button"
+              aria-label="Refresh"
+              className="btn sidebar-icon-btn"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+            >
+              <RefreshIcon />
+            </button>
+          </Tooltip>
+          <ActionMenu
+            compact
+            ariaLabel="Cockpit settings"
+            icon={<SlidersIcon />}
+            direction="up"
+            align="left"
+            triggerClassName="btn sidebar-icon-btn"
+            items={settingsMenuItems}
+          />
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside className="sidebar-rail" aria-label="Cockpit navigation">
       <div className="sidebar-brand">
         <div className="sidebar-title-row">
           <h1 className="letterhead-title">{snapshot.workspace.name}</h1>
-          <Tooltip content="Open a home-repo folder in system explorer">
-            <button
-              type="button"
-              className="btn"
-              style={{ padding: "3px 8px", fontSize: "0.74rem" }}
-              disabled={isPickingFolder}
-              onClick={() => void handleOpenClick()}
-            >
-              {isPickingFolder ? "Picking..." : showCustomPath ? "Cancel" : "Open..."}
-            </button>
-          </Tooltip>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <Tooltip content="Open a home-repo folder in system explorer">
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: "3px 8px", fontSize: "0.74rem" }}
+                disabled={isPickingFolder}
+                onClick={() => void handleOpenClick()}
+              >
+                {isPickingFolder ? "Picking..." : showCustomPath ? "Cancel" : "Open..."}
+              </button>
+            </Tooltip>
+            {onToggleCollapse ? (
+              <Tooltip content="Collapse sidebar to icon rail ([)">
+                <button
+                  type="button"
+                  aria-label="Collapse sidebar"
+                  className="btn sidebar-collapse-btn"
+                  onClick={onToggleCollapse}
+                >
+                  «
+                </button>
+              </Tooltip>
+            ) : null}
+          </div>
         </div>
 
         <div className="workspace-switcher">

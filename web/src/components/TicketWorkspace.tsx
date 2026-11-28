@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { CockpitClient } from "../api/client";
 import { ticketStageTooltip } from "../domain/badgeTooltips";
 import { stageStampTone } from "../domain/filters";
-import { gitStatusBadge, splitFilePath } from "../domain/gitStatusBadge";
 import { findSessionsForTicket, resolveTicketWorktreePath } from "../domain/sessionLink";
 import { isTicketReadyToMerge } from "../domain/triage";
 import {
@@ -14,7 +13,6 @@ import { useResizableWidth } from "../domain/useResizableWidth";
 import type {
   AgentSession,
   AsyncState,
-  CommitDetails,
   DecisionGroup,
   FileDiffPreview,
   FilePreview,
@@ -27,8 +25,7 @@ import type {
   WorkingTreeInspection,
 } from "../domain/types";
 import { ActionMenu } from "./ActionMenu";
-import { CommitInspectorPanel } from "./CommitInspectorPanel";
-import { DiffViewer } from "./DiffViewer";
+import { DiffWorkspace } from "./DiffWorkspace";
 import { InlineMarkdown, MarkdownPreview } from "./MarkdownPreview";
 import { DecisionGroupCard } from "./NeedsYouView";
 import { RadarSessionRow } from "./RadarView";
@@ -52,6 +49,7 @@ interface TicketWorkspaceProps {
   readonly onArchiveTicket: (ticketKey: string) => void;
   readonly onSaveDecision: (input: SaveDecisionInput) => void;
   readonly onFixFailingCI?: (ticket: Ticket, checkName?: string, detailsUrl?: string) => void;
+  readonly onSubTabChange?: (subTab: WorkspaceSubTab) => void;
   readonly onInspectSession?: (sessionId: string) => void;
   readonly onOpenRepoPath?: (targetPath: string) => void;
 }
@@ -102,10 +100,18 @@ export function TicketWorkspace({
   onArchiveTicket,
   onSaveDecision,
   onFixFailingCI,
+  onSubTabChange,
   onInspectSession,
   onOpenRepoPath,
 }: TicketWorkspaceProps): ReactNode {
   const [subTab, setSubTab] = useState<WorkspaceSubTab>("overview");
+  const selectSubTab = useCallback(
+    (nextSubTab: WorkspaceSubTab): void => {
+      setSubTab(nextSubTab);
+      onSubTabChange?.(nextSubTab);
+    },
+    [onSubTabChange],
+  );
   const orderedFiles = useMemo(() => prioritizeTicketFiles(ticket.files), [ticket.files]);
   const [selectedFile, setSelectedFile] = useState<string | null>(
     () => orderedFiles[0] ?? null,
@@ -124,30 +130,18 @@ export function TicketWorkspace({
   const [fileDiffState, setFileDiffState] = useState<AsyncState<FileDiffPreview> | null>(
     null,
   );
-  const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null);
-  const [commitState, setCommitState] = useState<AsyncState<CommitDetails> | null>(null);
-  const [selectedCommitFile, setSelectedCommitFile] = useState<string | null>(null);
-  const [commitFileState, setCommitFileState] = useState<AsyncState<CommitDetails> | null>(
-    null,
-  );
-  const commitSeqRef = useRef<number>(0);
 
   const [prState, setPrState] = useState<AsyncState<PRDetails>>({
     status: "loading",
   });
   const [showFilesSidebar, setShowFilesSidebar] = useState<boolean>(true);
-  const diffSidebarResize = useResizableWidth("home-cockpit-diff-sidebar-width", 200, 150, 420);
+  const diffSidebarResize = useResizableWidth("home-cockpit-diff-sidebar-width", 235, 170, 440);
 
   useEffect(() => {
     setSubTab("overview");
     setSelectedFile(orderedFiles[0] ?? null);
     setSelectedDiffFile(null);
     setFileDiffState(null);
-    commitSeqRef.current++;
-    setSelectedCommitHash(null);
-    setCommitState(null);
-    setSelectedCommitFile(null);
-    setCommitFileState(null);
   }, [ticket.key, orderedFiles]);
 
   useEffect(() => {
@@ -219,14 +213,9 @@ export function TicketWorkspace({
     if (!gitTargetPath) {
       return;
     }
-    commitSeqRef.current++;
     setInspectState({ status: "loading" });
     setSelectedDiffFile(null);
     setFileDiffState(null);
-    setSelectedCommitHash(null);
-    setCommitState(null);
-    setSelectedCommitFile(null);
-    setCommitFileState(null);
     client
       .fetchGitInspect(gitTargetPath, baseBranch)
       .then((inspection) => {
@@ -269,16 +258,7 @@ export function TicketWorkspace({
     }
   }, [subTab, prNumber, loadPRDetails]);
 
-  const clearCommitSelection = (): void => {
-    commitSeqRef.current++;
-    setSelectedCommitHash(null);
-    setCommitState(null);
-    setSelectedCommitFile(null);
-    setCommitFileState(null);
-  };
-
   const handleSelectDiffFile = (filePath: string | null): void => {
-    clearCommitSelection();
     setSelectedDiffFile(filePath);
     if (!gitTargetPath || !filePath) {
       setFileDiffState(null);
@@ -294,58 +274,6 @@ export function TicketWorkspace({
         const message =
           error instanceof Error ? error.message : "Failed to load file diff";
         setFileDiffState({ status: "error", message });
-      });
-  };
-
-  const handleSelectCommit = (commitHash: string): void => {
-    if (!gitTargetPath) {
-      return;
-    }
-    const requestSeq = ++commitSeqRef.current;
-    setSelectedCommitHash(commitHash);
-    setSelectedCommitFile(null);
-    setCommitFileState(null);
-    setCommitState({ status: "loading" });
-    client
-      .fetchCommitDetails(gitTargetPath, commitHash)
-      .then((details) => {
-        if (commitSeqRef.current === requestSeq) {
-          setCommitState({ status: "success", data: details });
-        }
-      })
-      .catch((error: unknown) => {
-        if (commitSeqRef.current === requestSeq) {
-          const message =
-            error instanceof Error ? error.message : "Failed to inspect commit";
-          setCommitState({ status: "error", message });
-        }
-      });
-  };
-
-  const handleSelectCommitFile = (filePath: string | null): void => {
-    if (!gitTargetPath || !selectedCommitHash) {
-      return;
-    }
-    setSelectedCommitFile(filePath);
-    if (!filePath) {
-      setCommitFileState(null);
-      return;
-    }
-    const requestSeq = ++commitSeqRef.current;
-    setCommitFileState({ status: "loading" });
-    client
-      .fetchCommitDetails(gitTargetPath, selectedCommitHash, filePath)
-      .then((details) => {
-        if (commitSeqRef.current === requestSeq) {
-          setCommitFileState({ status: "success", data: details });
-        }
-      })
-      .catch((error: unknown) => {
-        if (commitSeqRef.current === requestSeq) {
-          const message =
-            error instanceof Error ? error.message : "Failed to inspect commit file diff";
-          setCommitFileState({ status: "error", message });
-        }
       });
   };
 
@@ -471,7 +399,7 @@ export function TicketWorkspace({
           role="tab"
           aria-selected={subTab === "overview"}
           className="nav-tab"
-          onClick={() => setSubTab("overview")}
+          onClick={() => selectSubTab("overview")}
         >
           Overview
         </button>
@@ -480,7 +408,7 @@ export function TicketWorkspace({
           role="tab"
           aria-selected={subTab === "diff"}
           className="nav-tab"
-          onClick={() => setSubTab("diff")}
+          onClick={() => selectSubTab("diff")}
         >
           Diff &amp; Commits
         </button>
@@ -489,7 +417,7 @@ export function TicketWorkspace({
           role="tab"
           aria-selected={subTab === "pr"}
           className="nav-tab"
-          onClick={() => setSubTab("pr")}
+          onClick={() => selectSubTab("pr")}
         >
           PR &amp; CI
           {ticket.matchedPr
@@ -501,7 +429,7 @@ export function TicketWorkspace({
           role="tab"
           aria-selected={subTab === "docs"}
           className="nav-tab"
-          onClick={() => setSubTab("docs")}
+          onClick={() => selectSubTab("docs")}
         >
           Docs ({orderedFiles.length})
         </button>
@@ -510,7 +438,7 @@ export function TicketWorkspace({
           role="tab"
           aria-selected={subTab === "sessions"}
           className="nav-tab"
-          onClick={() => setSubTab("sessions")}
+          onClick={() => selectSubTab("sessions")}
         >
           Sessions ({relatedSessions.length})
         </button>
@@ -818,147 +746,35 @@ export function TicketWorkspace({
                   {inspectState.message}
                 </p>
               ) : (
-                <div
-                  className={showFilesSidebar ? "diff-split-grid" : "diff-split-grid diff-split-grid-hidden"}
-                  style={{ "--diff-sidebar-width": `${diffSidebarResize.width}px` }}
-                >
-                  {showFilesSidebar ? (
-                    <>
-                      <div className="diff-sidebar">
-                        <div className="section-heading" style={{ marginTop: 0 }}>
-                          <span>Changed files</span>
-                          <span>{inspectState.data.files.length}</span>
-                        </div>
-                        <div className="changed-file-list">
-                          <button
-                            type="button"
-                            className={
-                              selectedDiffFile === null && !selectedCommitHash
-                                ? "changed-file-btn changed-file-btn-active"
-                                : "changed-file-btn"
-                            }
-                            onClick={() => handleSelectDiffFile(null)}
-                          >
-                            All tracked changes
-                          </button>
-                          {inspectState.data.files.map((changedFile) => {
-                            const badge = gitStatusBadge(changedFile.kind);
-                            const split = splitFilePath(changedFile.path);
-                            return (
-                              <Tooltip key={changedFile.path} content={`${badge.label}: ${changedFile.path}`}>
-                                <button
-                                  type="button"
-                                  className={
-                                    !selectedCommitHash && selectedDiffFile === changedFile.path
-                                      ? "changed-file-btn changed-file-btn-active"
-                                      : "changed-file-btn"
-                                  }
-                                  onClick={() => handleSelectDiffFile(changedFile.path)}
-                                >
-                                  <span className={`git-letter-badge git-letter-${badge.tone}`}>
-                                    {badge.letter}
-                                  </span>
-                                  <span className="changed-file-info">
-                                    <span className="changed-file-path">{split.basename}</span>
-                                    {split.directory ? (
-                                      <span className="changed-file-dir">{split.directory}</span>
-                                    ) : null}
-                                  </span>
-                                </button>
-                              </Tooltip>
-                            );
-                          })}
-                        </div>
-
-                        {inspectState.data.commits.length > 0 ? (
-                          <>
-                            <div className="section-heading" style={{ marginTop: "16px" }}>
-                              <span>Commits</span>
-                              <span>{inspectState.data.commits.length}</span>
-                            </div>
-                            <div className="commit-list">
-                              {inspectState.data.commits.map((commit) => {
-                                const isCommitSelected = selectedCommitHash === commit.hash;
-                                return (
-                                  <button
-                                    key={commit.hash}
-                                    type="button"
-                                    aria-pressed={isCommitSelected}
-                                    className={
-                                      isCommitSelected
-                                        ? "commit-row commit-row-btn commit-row-active"
-                                        : "commit-row commit-row-btn"
-                                    }
-                                    onClick={() => handleSelectCommit(commit.hash)}
-                                  >
-                                    <span className="code-chip">{commit.shortHash}</span>
-                                    <span className="commit-subject">{commit.subject}</span>
-                                    <span className="ledger-row-note" style={{ margin: 0 }}>
-                                      {commit.author} · {commit.relativeTime}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </>
-                        ) : null}
-                      </div>
-
-                      <ResizeHandle
-                        label="Resize changed files pane"
-                        width={diffSidebarResize.width}
-                        minWidth={150}
-                        maxWidth={420}
-                        isDragging={diffSidebarResize.isDragging}
-                        onPointerDown={diffSidebarResize.startResize}
-                        onStep={diffSidebarResize.adjustBy}
-                        onReset={diffSidebarResize.resetWidth}
-                      />
-                    </>
-                  ) : null}
-
-                  <div className="diff-main">
-                    {selectedCommitHash && commitState ? (
-                      <CommitInspectorPanel
-                        commits={inspectState.data.commits}
-                        selectedCommitHash={selectedCommitHash}
-                        commitState={commitState}
-                        selectedCommitFile={selectedCommitFile}
-                        commitFileState={commitFileState}
-                        onSelectCommit={handleSelectCommit}
-                        onSelectCommitFile={handleSelectCommitFile}
-                        onBackToWorkingTree={clearCommitSelection}
-                        onCopyHash={(hash) => onCopyText(hash, `Copied commit ${hash.slice(0, 7)}`)}
-                      />
-                    ) : selectedDiffFile && fileDiffState ? (
-                      fileDiffState.status === "loading" ? (
-                        <p className="ledger-row-note">
-                          Loading diff for {selectedDiffFile}...
-                        </p>
-                      ) : fileDiffState.status === "error" ? (
-                        <p className="ledger-row-note" style={{ color: "var(--hold)" }}>
-                          {fileDiffState.message}
-                        </p>
-                      ) : (
-                        <DiffViewer
-                          diff={fileDiffState.data.diff}
-                          truncated={fileDiffState.data.truncated}
-                          emptyMessage={`No tracked diff for ${selectedDiffFile}.`}
-                        />
-                      )
-                    ) : (
-                      <DiffViewer
-                        diff={inspectState.data.diff}
-                        truncated={inspectState.data.diffTruncated}
-                        emptyMessage={
-                          inspectState.data.files.length > 0
-                            ? "Only untracked files present — select a file on the left to preview it."
-                            : "Working tree is clean — no uncommitted diff."
-                        }
-                      />
-                    )}
-                  </div>
-                </div>
+                <DiffWorkspace
+                  inspectPath={gitTargetPath}
+                  inspection={inspectState.data}
+                  client={client}
+                  showSidebar={showFilesSidebar}
+                  sidebarWidth={diffSidebarResize.width}
+                  sidebarResizeHandle={
+                    <ResizeHandle
+                      label="Resize changed files pane"
+                      width={diffSidebarResize.width}
+                      minWidth={170}
+                      maxWidth={440}
+                      isDragging={diffSidebarResize.isDragging}
+                      onPointerDown={diffSidebarResize.startResize}
+                      onStep={diffSidebarResize.adjustBy}
+                      onReset={diffSidebarResize.resetWidth}
+                    />
+                  }
+                  selectedFile={selectedDiffFile}
+                  fileDiffState={fileDiffState}
+                  allChangesLabel="All tracked changes"
+                  emptyWorkingTreeMessage={
+                    inspectState.data.files.length > 0
+                      ? "Only untracked files present — select a file on the left to preview it."
+                      : "Working tree is clean — no uncommitted diff."
+                  }
+                  onSelectFile={handleSelectDiffFile}
+                  onCopyText={onCopyText}
+                />
               )}
             </div>
           )

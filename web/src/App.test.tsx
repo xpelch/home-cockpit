@@ -758,4 +758,30 @@ describe("App", () => {
       "true",
     );
   });
+
+  it("collapses main sidebar to icon rail and master pane for code-first layout", async () => {
+    window.history.replaceState(null, "", "/?tab=repos");
+    window.localStorage.removeItem("home-cockpit-sidebar-collapsed");
+    const user = userEvent.setup();
+    const { client } = createFakeClient();
+
+    render(<App client={client} />);
+    await screen.findByText("ratings.ts");
+
+    expect(screen.getByRole("separator", { name: "Resize navigation sidebar" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(
+      screen.queryByRole("separator", { name: "Resize navigation sidebar" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Repos & Worktrees" })).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Hide repositories list" }));
+    expect(screen.queryByRole("separator", { name: "Resize list pane" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Show repos" }));
+    expect(screen.getByRole("separator", { name: "Resize list pane" })).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(screen.getByRole("separator", { name: "Resize navigation sidebar" })).toBeVisible();
+  });
 });
