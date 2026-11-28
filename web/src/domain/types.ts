@@ -170,6 +170,18 @@ export interface SpawnLaneResult {
   readonly terminalLaunched: boolean;
 }
 
+export type SteerStatus = "running" | "done" | "error";
+
+export interface SteerState {
+  readonly status: SteerStatus;
+  readonly prompt: string;
+  readonly permissionMode?: PermissionMode;
+  readonly output?: string;
+  readonly error?: string;
+  readonly startedAt: string;
+  readonly finishedAt?: string;
+}
+
 export interface AgentSession {
   readonly harness: "claude" | "codex" | "antigravity";
   readonly surface?: "cli" | "app";
@@ -197,6 +209,7 @@ export interface AgentSession {
   readonly lastSnippet?: string;
   readonly estimatedCostUsd?: number;
   readonly cacheHitRatio?: number;
+  readonly lastSteer?: SteerState;
   readonly resumeCommand: string;
 }
 

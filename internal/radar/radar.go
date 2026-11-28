@@ -54,6 +54,17 @@ func stateSortRank(state SessionState) (int, error) {
 	}
 }
 
+// SteerState captures the latest steer/follow-up execution status and output for an AgentSession.
+type SteerState struct {
+	Status         string     `json:"status"`
+	Prompt         string     `json:"prompt"`
+	PermissionMode string     `json:"permissionMode,omitempty"`
+	Output         string     `json:"output,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	StartedAt      time.Time  `json:"startedAt"`
+	FinishedAt     *time.Time `json:"finishedAt,omitempty"`
+}
+
 // AgentSession summarizes one live or recent Claude Code / Codex session on the machine.
 type AgentSession struct {
 	Harness            string       `json:"harness"`
@@ -82,6 +93,7 @@ type AgentSession struct {
 	LastSnippet        string       `json:"lastSnippet,omitempty"`
 	EstimatedCostUSD   float64      `json:"estimatedCostUsd,omitempty"`
 	CacheHitRatio      float64      `json:"cacheHitRatio,omitempty"`
+	LastSteer          *SteerState  `json:"lastSteer,omitempty"`
 	ResumeCommand      string       `json:"resumeCommand"`
 	WorkspaceRoots     []string     `json:"-"`
 	FilePath           string       `json:"-"`

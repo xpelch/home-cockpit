@@ -271,6 +271,7 @@ function createFakeClient(): {
   openInEditor: ReturnType<typeof vi.fn>;
   openInTerminal: ReturnType<typeof vi.fn>;
   compactSession: ReturnType<typeof vi.fn>;
+  steerSession: ReturnType<typeof vi.fn>;
   setAutoCompact: ReturnType<typeof vi.fn>;
   gitFetch: ReturnType<typeof vi.fn>;
   spawnLane: ReturnType<typeof vi.fn>;
@@ -288,6 +289,11 @@ function createFakeClient(): {
     sessionId: "404431b3-0000",
     output: "Compacted",
   } satisfies CompactSessionResult);
+  const steerSession = vi.fn().mockResolvedValue({
+    sent: true,
+    sessionId: "404431b3-0000",
+    output: "Steered cleanly",
+  } satisfies SteerSessionResult);
   const setAutoCompact = vi.fn().mockResolvedValue({
     harness: "claude",
     percent: 60,
@@ -462,11 +468,7 @@ function createFakeClient(): {
     openInEditor,
     openInTerminal,
     compactSession,
-    steerSession: vi.fn().mockResolvedValue({
-      sent: true,
-      sessionId: "404431b3-0000",
-      output: "Steered cleanly",
-    } satisfies SteerSessionResult),
+    steerSession,
     setAutoCompact,
     gitFetch,
     spawnLane,
@@ -480,7 +482,7 @@ function createFakeClient(): {
     pickWorkspaceFolder,
   };
 
-  return { client, openInEditor, openInTerminal, compactSession, setAutoCompact, gitFetch, spawnLane, fetchFilePreview, runSweep, saveDecision, switchWorkspace, pickWorkspaceFolder };
+  return { client, openInEditor, openInTerminal, compactSession, steerSession, setAutoCompact, gitFetch, spawnLane, fetchFilePreview, runSweep, saveDecision, switchWorkspace, pickWorkspaceFolder };
 }
 
 describe("App", () => {
@@ -511,7 +513,7 @@ describe("App", () => {
 
   it("shows live Radar with workspace vs all-machine toggle and switches workspace", async () => {
     const user = userEvent.setup();
-    const { client, openInTerminal, switchWorkspace } = createFakeClient();
+    const { client, openInTerminal, steerSession, switchWorkspace } = createFakeClient();
 
     render(<App client={client} />);
     await screen.findByText("Gen 4 overnight decisions");
@@ -529,6 +531,20 @@ describe("App", () => {
       permissionMode: "auto",
     });
     expect(screen.queryByLabelText("Workspace situation")).not.toBeInTheDocument();
+    const steerModeSelect = screen.getByRole("combobox", { name: "Steer permission mode" });
+    await user.selectOptions(steerModeSelect, "bypass");
+    await user.type(screen.getByRole("textbox", { name: "Follow-up prompt" }), "Merge PR #12");
+    await user.click(screen.getByRole("button", { name: "Send prompt" }));
+    expect(steerSession).toHaveBeenCalledWith({
+      harness: "claude",
+      surface: undefined,
+      sessionId: "404431b3-0000",
+      path: "D:/Games/fire_red_project",
+      prompt: "Merge PR #12",
+      permissionMode: "bypass",
+    });
+    expect(await screen.findByText(/claude 404431b3 done: Steered cleanly/i)).toBeVisible();
+    await user.selectOptions(steerModeSelect, "auto");
     const progressbar = screen.getByRole("progressbar", { name: "Context usage" });
     expect(progressbar).toHaveAttribute("aria-valuenow", "36");
     const fillElement = progressbar.querySelector(".radar-meter-fill");

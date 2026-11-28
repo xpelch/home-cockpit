@@ -20,6 +20,7 @@ import type {
   HarnessTelemetry,
   ModelTelemetry,
   Note,
+  PermissionMode,
   PRCheck,
   PRComment,
   PRDetails,
@@ -38,6 +39,8 @@ import type {
   Snapshot,
   SpawnLaneResult,
   SteerSessionResult,
+  SteerState,
+  SteerStatus,
   SweepResult,
   SweepSessionsResponse,
   SweepableSession,
@@ -454,6 +457,45 @@ function parseSessionSurface(value: string | undefined): "cli" | "app" | undefin
   return undefined;
 }
 
+function parseSteerStatus(value: string): SteerStatus {
+  switch (value) {
+    case "running":
+    case "done":
+    case "error":
+      return value;
+    default:
+      return "done";
+  }
+}
+
+function parseSteerPermissionMode(value: string | undefined): PermissionMode | undefined {
+  switch (value) {
+    case "auto":
+    case "bypass":
+    case "acceptEdits":
+    case "plan":
+    case "default":
+      return value;
+    default:
+      return undefined;
+  }
+}
+
+function parseSteerState(value: unknown): SteerState | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  return {
+    status: parseSteerStatus(readString(value, "status")),
+    prompt: readString(value, "prompt"),
+    permissionMode: parseSteerPermissionMode(readOptionalString(value, "permissionMode")),
+    output: readOptionalString(value, "output"),
+    error: readOptionalString(value, "error"),
+    startedAt: readString(value, "startedAt"),
+    finishedAt: readOptionalString(value, "finishedAt"),
+  };
+}
+
 function parseAgentSession(value: unknown): AgentSession {
   if (!isRecord(value)) {
     throw new Error("Expected agent session object");
@@ -492,6 +534,7 @@ function parseAgentSession(value: unknown): AgentSession {
     lastSnippet: readOptionalString(value, "lastSnippet"),
     estimatedCostUsd: readOptionalNumber(value, "estimatedCostUsd"),
     cacheHitRatio: readOptionalNumber(value, "cacheHitRatio"),
+    lastSteer: parseSteerState(value["lastSteer"]),
     resumeCommand: readString(value, "resumeCommand"),
   };
 }

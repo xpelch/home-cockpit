@@ -248,6 +248,8 @@ type Server struct {
 	autoCompactMu      sync.Mutex
 	autoCompactedTurns map[string]string
 	compactErrors      map[string]string
+	steerMu            sync.Mutex
+	steerStates        map[string]radar.SteerState
 	telemetryMu        sync.Mutex
 	telemetryCache     map[telemetryCacheKey]telemetryCacheEntry
 	homeRoot           string
@@ -299,6 +301,7 @@ func New(options Options) (*Server, error) {
 		registryPath:       options.RegistryPath,
 		autoCompactedTurns: make(map[string]string),
 		compactErrors:      make(map[string]string),
+		steerStates:        make(map[string]radar.SteerState),
 		telemetryCache:     make(map[telemetryCacheKey]telemetryCacheEntry),
 		inspector:          options.Inspector,
 		prFetcher:          options.PRFetcher,
@@ -514,9 +517,14 @@ func (srv *Server) buildRadarSnapshot(ctx context.Context) radar.RadarSnapshot {
 	radarSnapshot := srv.radar.Scan(ctx, homeRoot, repos, worktreePaths)
 	antigravityPct := actions.LoadAntigravityAutoCompactPct(srv.autoCompactConfigPath())
 	compactErrors := srv.snapshotCompactErrors()
+	steerStates := srv.snapshotSteerStates()
 
 	for index := range radarSnapshot.Sessions {
 		session := &radarSnapshot.Sessions[index]
+		if steerState, ok := steerStates[session.SessionID]; ok {
+			stateCopy := steerState
+			session.LastSteer = &stateCopy
+		}
 		if session.Harness == "antigravity" && antigravityPct > 0 && session.ContextWindow > 0 {
 			session.CompactionLimit = (session.ContextWindow * antigravityPct) / 100
 		}
@@ -714,9 +722,17 @@ func radarSnapshotSignature(snapshot radar.RadarSnapshot) string {
 		if index > 0 {
 			builder.WriteByte('\n')
 		}
+		steerSig := ""
+		if session.LastSteer != nil {
+			finishedSig := ""
+			if session.LastSteer.FinishedAt != nil {
+				finishedSig = session.LastSteer.FinishedAt.UTC().Format(time.RFC3339Nano)
+			}
+			steerSig = session.LastSteer.Status + ":" + session.LastSteer.StartedAt.UTC().Format(time.RFC3339Nano) + ":" + finishedSig
+		}
 		fmt.Fprintf(
 			&builder,
-			"%s|%s|%s|%s|%s|%d|%d|%d|%s|%s",
+			"%s|%s|%s|%s|%s|%d|%d|%d|%s|%s|%s",
 			session.SessionID,
 			session.Surface,
 			session.State,
@@ -727,9 +743,41 @@ func radarSnapshotSignature(snapshot radar.RadarSnapshot) string {
 			int(math.Round(session.EstimatedCostUSD*100)),
 			session.CompactError,
 			session.LastActivityAt.UTC().Format(time.RFC3339Nano),
+			steerSig,
 		)
 	}
 	return builder.String()
+}
+
+func truncateSteerText(raw string, maxRunes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+func (srv *Server) snapshotSteerStates() map[string]radar.SteerState {
+	srv.steerMu.Lock()
+	defer srv.steerMu.Unlock()
+	copied := make(map[string]radar.SteerState, len(srv.steerStates))
+	for sessionID, state := range srv.steerStates {
+		copied[sessionID] = state
+	}
+	return copied
+}
+
+func (srv *Server) setSteerState(sessionID string, state radar.SteerState) {
+	srv.steerMu.Lock()
+	defer srv.steerMu.Unlock()
+	if srv.steerStates == nil {
+		srv.steerStates = make(map[string]radar.SteerState)
+	}
+	srv.steerStates[sessionID] = state
 }
 
 func (srv *Server) snapshotCompactErrors() map[string]string {
@@ -1213,11 +1261,47 @@ func (srv *Server) handleSteerSession(w http.ResponseWriter, r *http.Request) {
 		workingDir = resolved
 	}
 
-	output, err := actions.SteerSession(r.Context(), srv.runner, payload.Harness, payload.SessionID, workingDir, payload.Prompt, payload.PermissionMode)
-	if err != nil {
+	if _, _, err := actions.BuildSteerCommand(payload.Harness, payload.SessionID, payload.Prompt, payload.PermissionMode); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	normalizedMode, _ := actions.NormalizePermissionMode(payload.PermissionMode, actions.PermissionAuto)
+
+	startedAt := time.Now().UTC()
+	trimmedPrompt := strings.TrimSpace(payload.Prompt)
+	srv.setSteerState(payload.SessionID, radar.SteerState{
+		Status:         "running",
+		Prompt:         trimmedPrompt,
+		PermissionMode: normalizedMode,
+		StartedAt:      startedAt,
+	})
+	srv.logger.Info("steer started", "harness", payload.Harness, "sessionId", payload.SessionID, "permissionMode", normalizedMode)
+
+	output, err := actions.SteerSession(context.WithoutCancel(r.Context()), srv.runner, payload.Harness, payload.SessionID, workingDir, payload.Prompt, normalizedMode)
+	finishedAt := time.Now().UTC()
+	if err != nil {
+		srv.setSteerState(payload.SessionID, radar.SteerState{
+			Status:         "error",
+			Prompt:         trimmedPrompt,
+			PermissionMode: normalizedMode,
+			Error:          truncateSteerText(err.Error(), 2000),
+			StartedAt:      startedAt,
+			FinishedAt:     &finishedAt,
+		})
+		srv.logger.Warn("steer failed", "harness", payload.Harness, "sessionId", payload.SessionID, "error", err)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	srv.setSteerState(payload.SessionID, radar.SteerState{
+		Status:         "done",
+		Prompt:         trimmedPrompt,
+		PermissionMode: normalizedMode,
+		Output:         truncateSteerText(output, 4000),
+		StartedAt:      startedAt,
+		FinishedAt:     &finishedAt,
+	})
+	srv.logger.Info("steer completed", "harness", payload.Harness, "sessionId", payload.SessionID, "outputLen", len(output))
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sent":      true,

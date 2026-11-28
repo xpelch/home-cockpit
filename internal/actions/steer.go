@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	steerTimeout        = 3 * time.Minute
+	steerTimeout        = 8 * time.Minute
 	maxSteerPromptBytes = 16 * 1024
 
 	PermissionDefault     = "default"

@@ -37,6 +37,9 @@ function formatTokens(tokens: number): string {
 }
 
 function classifySessionColumn(session: AgentSession): FleetColumnId {
+  if (session.lastSteer?.status === "running") {
+    return "running";
+  }
   if (session.activityPhase === "waiting-input") {
     return "waiting";
   }
@@ -181,6 +184,23 @@ export function FleetBoardView({
                     >
                       {session.title}
                     </button>
+
+                    {session.lastSteer ? (
+                      <div
+                        className={`fleet-steer-pill fleet-steer-pill-${session.lastSteer.status}`}
+                        title={
+                          session.lastSteer.status === "error"
+                            ? session.lastSteer.error || session.lastSteer.prompt
+                            : session.lastSteer.output || session.lastSteer.prompt
+                        }
+                      >
+                        {session.lastSteer.status === "running"
+                          ? `Steering: ${session.lastSteer.prompt}`
+                          : session.lastSteer.status === "error"
+                            ? `Steer failed · ${session.lastSteer.error || session.lastSteer.prompt}`
+                            : `Done · ${(session.lastSteer.output?.split(/\r?\n/)[0]?.trim() || session.lastSteer.prompt)}`}
+                      </div>
+                    ) : null}
 
                     {session.activeTool ? (
                       <p className="ledger-row-note" style={{ margin: "2px 0" }}>

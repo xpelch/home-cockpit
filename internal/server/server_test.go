@@ -35,6 +35,7 @@ type stubRunner struct {
 	compactCalls          int
 	lastCompactExe        string
 	lastCompactArgs       []string
+	compactErr            error
 	worktreeListOutput    string
 	worktreeDirtyOutput   string
 	branchMergedOutput    string
@@ -56,6 +57,9 @@ func (runner *stubRunner) Run(_ context.Context, _ string, name string, args ...
 		runner.compactCalls++
 		runner.lastCompactExe = name
 		runner.lastCompactArgs = append([]string(nil), args...)
+		if runner.compactErr != nil {
+			return []byte("permission denied by policy"), runner.compactErr
+		}
 		return []byte("Compacted conversation\n"), nil
 	case "wt.exe", "cmd", "open", "osascript", "x-terminal-emulator":
 		if name == "osascript" && strings.Contains(joined, "choose folder") {
@@ -886,6 +890,69 @@ func TestServer_SteerSession(t *testing.T) {
 	)
 	if badModeRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 invalid permissionMode, got %d (%s)", badModeRec.Code, badModeRec.Body.String())
+	}
+
+	transcriptPath := filepath.Join(srv.radar.UserHomeDir(), ".claude", "projects", "demo", "steer-track-1.jsonl")
+	transcriptLine := `{"type":"assistant","timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `","cwd":"` + filepath.ToSlash(demoPath) + `","customTitle":"Tracked steer","message":{"role":"assistant","content":[{"type":"text","text":"Ready"}],"usage":{"input_tokens":1000}}}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(transcriptLine), 0o644); err != nil {
+		t.Fatalf("write tracked transcript: %v", err)
+	}
+
+	beforeSig := radarSnapshotSignature(srv.buildRadarSnapshot(context.Background()))
+	doneRec := httptest.NewRecorder()
+	srv.ServeHTTP(
+		doneRec,
+		authedPost(
+			"/api/actions/steer-session",
+			`{"harness":"claude","sessionId":"steer-track-1","path":"`+filepath.ToSlash(demoPath)+`","prompt":"Merge PR","permissionMode":"bypass"}`,
+			"test-session-token",
+		),
+	)
+	if doneRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 tracked steer, got %d (%s)", doneRec.Code, doneRec.Body.String())
+	}
+	doneSnapshot := srv.buildRadarSnapshot(context.Background())
+	afterSig := radarSnapshotSignature(doneSnapshot)
+	if beforeSig == afterSig {
+		t.Fatalf("expected radarSnapshotSignature to change after steer state update")
+	}
+
+	var tracked *radar.AgentSession
+	for index := range doneSnapshot.Sessions {
+		if doneSnapshot.Sessions[index].SessionID == "steer-track-1" {
+			tracked = &doneSnapshot.Sessions[index]
+			break
+		}
+	}
+	if tracked == nil || tracked.LastSteer == nil {
+		t.Fatalf("expected LastSteer attached to session, got %+v", tracked)
+	}
+	if tracked.LastSteer.Status != "done" || tracked.LastSteer.Prompt != "Merge PR" || tracked.LastSteer.PermissionMode != "bypass" || tracked.LastSteer.Output != "Compacted conversation" || tracked.LastSteer.FinishedAt == nil {
+		t.Fatalf("unexpected done LastSteer: %+v", tracked.LastSteer)
+	}
+
+	runner.compactErr = errors.New("exit status 1")
+	errRec := httptest.NewRecorder()
+	srv.ServeHTTP(
+		errRec,
+		authedPost(
+			"/api/actions/steer-session",
+			`{"harness":"claude","sessionId":"steer-track-1","path":"`+filepath.ToSlash(demoPath)+`","prompt":"Retry merge","permissionMode":"auto"}`,
+			"test-session-token",
+		),
+	)
+	if errRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on failed steer, got %d", errRec.Code)
+	}
+	errSnapshot := srv.buildRadarSnapshot(context.Background())
+	for index := range errSnapshot.Sessions {
+		if errSnapshot.Sessions[index].SessionID == "steer-track-1" {
+			tracked = &errSnapshot.Sessions[index]
+			break
+		}
+	}
+	if tracked.LastSteer == nil || tracked.LastSteer.Status != "error" || !strings.Contains(tracked.LastSteer.Error, "permission denied by policy") {
+		t.Fatalf("unexpected error LastSteer: %+v", tracked.LastSteer)
 	}
 }
 

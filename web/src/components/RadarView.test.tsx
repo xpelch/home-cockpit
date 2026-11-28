@@ -325,4 +325,91 @@ describe("RadarView context bar controls", () => {
     await user.click(screen.getByRole("button", { name: /Send to 1/i }));
     expect(onBatchSteerSessions).toHaveBeenCalledWith([session], "Run tests", "auto");
   });
+
+  it("displays live running/done/error steer feedback with Retry with Bypass and Dismiss", async () => {
+    const user = userEvent.setup();
+    const runningSession = buildSession({
+      harness: "claude",
+      surface: "cli",
+      lastSteer: {
+        status: "running",
+        prompt: "Merge PR #282",
+        permissionMode: "auto",
+        startedAt: new Date().toISOString(),
+      },
+    });
+
+    const { rerender } = render(
+      <RadarView
+        radar={buildSnapshot(runningSession)}
+        onCopyResume={vi.fn()}
+        onOpenEditor={vi.fn()}
+        onSteerSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Steering..." })).toBeDisabled();
+    expect(screen.getByText(/Running in background/)).toBeVisible();
+
+    const errorSession = buildSession({
+      harness: "claude",
+      surface: "cli",
+      lastSteer: {
+        status: "error",
+        prompt: "Merge PR #282",
+        permissionMode: "auto",
+        error: "gh pr view requires approval",
+        startedAt: new Date().toISOString(),
+        finishedAt: "2026-11-27T18:50:00.000Z",
+      },
+    });
+
+    rerender(
+      <RadarView
+        radar={buildSnapshot(errorSession)}
+        onCopyResume={vi.fn()}
+        onOpenEditor={vi.fn()}
+        onSteerSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Steer failed")).toBeVisible();
+    expect(screen.getByText("gh pr view requires approval")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Retry with Bypass" }));
+    expect(screen.getByRole("combobox", { name: "Steer permission mode" })).toHaveValue("bypass");
+    expect(screen.getByRole("textbox", { name: "Follow-up prompt" })).toHaveValue("Merge PR #282");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Steer permission mode" }),
+      "auto",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("gh pr view requires approval")).not.toBeInTheDocument();
+
+    const doneSession = buildSession({
+      harness: "claude",
+      surface: "cli",
+      lastSteer: {
+        status: "done",
+        prompt: "Merge PR #282",
+        permissionMode: "bypass",
+        output: "Merged PR #282 cleanly.",
+        startedAt: new Date().toISOString(),
+        finishedAt: "2026-11-27T18:51:00.000Z",
+      },
+    });
+
+    rerender(
+      <RadarView
+        radar={buildSnapshot(doneSession)}
+        onCopyResume={vi.fn()}
+        onOpenEditor={vi.fn()}
+        onSteerSession={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Steer done")).toBeVisible();
+    expect(screen.getByText("Merged PR #282 cleanly.")).toBeVisible();
+  });
 });

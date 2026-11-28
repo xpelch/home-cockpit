@@ -669,7 +669,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
     ): Promise<void> => {
       setSteeringSessionId(session.sessionId);
       try {
-        await client.steerSession({
+        const result = await client.steerSession({
           harness: session.harness,
           surface: session.surface,
           sessionId: session.sessionId,
@@ -677,18 +677,26 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           prompt,
           permissionMode,
         });
-        await loadRadar();
-        showToast(`Sent prompt to ${session.harness} session ${session.shortId}`);
+        await Promise.all([loadRadar(), loadSnapshot(false)]);
+        const replyLine = result.output.trim().split(/\r?\n/)[0]?.trim() ?? "";
+        const replyPreview =
+          replyLine.length > 90 ? `${replyLine.slice(0, 87)}...` : replyLine;
+        showToast(
+          replyPreview
+            ? `${session.harness} ${session.shortId} done: ${replyPreview}`
+            : `Steer completed on ${session.harness} session ${session.shortId}`,
+        );
       } catch (error: unknown) {
+        await loadRadar();
         const message = error instanceof Error ? error.message : "Steer failed";
-        showToast(message);
+        showToast(`Steer failed (${session.shortId}): ${message}`);
       } finally {
         setSteeringSessionId((current) =>
           current === session.sessionId ? null : current,
         );
       }
     },
-    [client, loadRadar, showToast],
+    [client, loadRadar, loadSnapshot, showToast],
   );
 
   const handleBatchCompactSessions = useCallback(
@@ -720,6 +728,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
       permissionMode?: PermissionMode,
     ): Promise<void> => {
       let okCount = 0;
+      let failedCount = 0;
       for (const session of sessions) {
         try {
           await client.steerSession({
@@ -732,13 +741,17 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           });
           okCount++;
         } catch {
-          // Continue remaining batch targets.
+          failedCount++;
         }
       }
-      await loadRadar();
-      showToast(`Broadcast prompt sent to ${okCount}/${sessions.length} session(s)`);
+      await Promise.all([loadRadar(), loadSnapshot(false)]);
+      showToast(
+        failedCount > 0
+          ? `Broadcast: ${okCount}/${sessions.length} done, ${failedCount} failed`
+          : `Broadcast: ${okCount}/${sessions.length} done`,
+      );
     },
-    [client, loadRadar, showToast],
+    [client, loadRadar, loadSnapshot, showToast],
   );
 
   const handleSaveDigestNote = useCallback(
@@ -1516,9 +1529,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
                 setActiveTab("repos");
               }}
               onCompactSession={(session) => void handleCompactSession(session)}
-              onSteerSession={(session, prompt) =>
-                handleSteerSession(session, prompt)
-              }
+              onSteerSession={handleSteerSession}
               onBatchCompactSessions={handleBatchCompactSessions}
               onBatchSteerSessions={handleBatchSteerSessions}
               onUpdateAutoCompact={(session, percent) =>

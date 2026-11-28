@@ -115,6 +115,14 @@ describe("schema boundary parsers", () => {
           lastActivityAt: "2026-11-26T12:00:00Z",
           cacheRemainingSec: 900,
           state: "warm",
+          lastSteer: {
+            status: "done",
+            prompt: "Merge PR #282",
+            permissionMode: "bypass",
+            output: "Merged PR #282.",
+            startedAt: "2026-11-26T12:01:00Z",
+            finishedAt: "2026-11-26T12:01:25Z",
+          },
           resumeCommand: "claude --resume abc-123",
         },
       ],
@@ -124,6 +132,8 @@ describe("schema boundary parsers", () => {
     });
     expect(radar.sessions).toHaveLength(1);
     expect(radar.sessions[0]?.compactionLimit).toBe(400000);
+    expect(radar.sessions[0]?.lastSteer?.status).toBe("done");
+    expect(radar.sessions[0]?.lastSteer?.output).toBe("Merged PR #282.");
 
     const sweepSessions = parseSweepSessionsResponse({
       sessions: [

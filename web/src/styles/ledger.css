@@ -2107,6 +2107,75 @@ a {
   align-items: center;
 }
 
+.steer-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  background-color: var(--sheet-subtle);
+  font-size: 0.82rem;
+}
+
+.steer-feedback-running {
+  border-color: var(--accent-border);
+  background-color: var(--accent-bg);
+}
+
+.steer-feedback-done {
+  border-color: var(--ok-border);
+  background-color: var(--ok-bg);
+}
+
+.steer-feedback-error {
+  border-color: var(--hold-border);
+  background-color: var(--hold-bg);
+}
+
+.steer-feedback-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.steer-feedback-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.steer-feedback-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.steer-feedback-actions .btn {
+  padding: 2px 8px;
+  font-size: 0.74rem;
+}
+
+.steer-feedback-output {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--rule);
+  background-color: var(--card-bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
 .agent-diff-panel {
   display: flex;
   flex-direction: column;
@@ -2285,6 +2354,35 @@ a {
 .fleet-card-actions .btn {
   padding: 3px 8px;
   font-size: 0.72rem;
+}
+
+.fleet-steer-pill {
+  font-size: 0.72rem;
+  line-height: 1.3;
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--rule);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fleet-steer-pill-running {
+  border-color: var(--accent-border);
+  background-color: var(--accent-bg);
+  color: var(--accent);
+}
+
+.fleet-steer-pill-done {
+  border-color: var(--ok-border);
+  background-color: var(--ok-bg);
+  color: var(--ok);
+}
+
+.fleet-steer-pill-error {
+  border-color: var(--hold-border);
+  background-color: var(--hold-bg);
+  color: var(--hold);
 }
 
 /* Command Palette Modal */

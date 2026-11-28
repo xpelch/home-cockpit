@@ -111,4 +111,54 @@ describe("FleetBoardView", () => {
     await user.click(cliCheckbox);
     expect(onToggleSelectSession).toHaveBeenCalledWith("s-cli");
   });
+
+  it("shows live steer running, done, and error pills and moves active steers to Running", () => {
+    const runningSteer = buildSession({
+      sessionId: "s-steer-run",
+      title: "Steered Merge",
+      activityPhase: "waiting-input",
+      lastSteer: {
+        status: "running",
+        prompt: "Merge PR #282",
+        startedAt: new Date().toISOString(),
+      },
+    });
+    const doneSteer = buildSession({
+      sessionId: "s-steer-done",
+      title: "Done Merge",
+      activityPhase: "waiting-input",
+      lastSteer: {
+        status: "done",
+        prompt: "Merge",
+        output: "Merged PR #282 into main",
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+      },
+    });
+    const errorSteer = buildSession({
+      sessionId: "s-steer-err",
+      title: "Blocked Merge",
+      activityPhase: "waiting-input",
+      lastSteer: {
+        status: "error",
+        prompt: "Merge",
+        error: "permission denied",
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+      },
+    });
+
+    render(
+      <FleetBoardView
+        sessions={[runningSteer, doneSteer, errorSteer]}
+        onSelectSession={vi.fn()}
+      />,
+    );
+
+    const runningCol = screen.getByRole("region", { name: "Running" });
+    expect(within(runningCol).getByText("Steered Merge")).toBeVisible();
+    expect(within(runningCol).getByText("Steering: Merge PR #282")).toBeVisible();
+    expect(screen.getByText("Done · Merged PR #282 into main")).toBeVisible();
+    expect(screen.getByText("Steer failed · permission denied")).toBeVisible();
+  });
 });

@@ -811,6 +811,9 @@ export function RadarView({
   const [expandedTimelineKeys, setExpandedTimelineKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [dismissedSteerKeys, setDismissedSteerKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [steerPrompt, setSteerPrompt] = useState<string>("");
   const [steerPermissionMode, setSteerPermissionMode] = useState<PermissionMode>(() =>
     readSteerPermissionMode(),
@@ -943,6 +946,7 @@ export function RadarView({
   const activeSessionHarness = activeSession?.harness;
   const activeSessionID = activeSession?.sessionId;
   const activeSessionActivity = activeSession?.lastActivityAt;
+  const activeSessionSteerFinishedAt = activeSession?.lastSteer?.finishedAt;
 
   useEffect(() => {
     if (!client || !activeSessionHarness || !activeSessionID) {
@@ -973,7 +977,13 @@ export function RadarView({
     return () => {
       cancelled = true;
     };
-  }, [activeSessionActivity, activeSessionHarness, activeSessionID, client]);
+  }, [
+    activeSessionActivity,
+    activeSessionHarness,
+    activeSessionID,
+    activeSessionSteerFinishedAt,
+    client,
+  ]);
 
   const activeSessionCwd = activeSession?.cwd;
   const activeSessionBelongs = activeSession?.belongsToWorkspace ?? false;
@@ -1048,8 +1058,19 @@ export function RadarView({
     activeSession !== null &&
     activeSession.harness === "antigravity" &&
     activeSession.surface === "app";
-  const isSteering =
-    activeSession !== null && steeringSessionId === activeSession.sessionId;
+  const activeSteer = activeSession?.lastSteer;
+  const isSteeringNow =
+    (activeSession !== null && steeringSessionId === activeSession.sessionId) ||
+    activeSteer?.status === "running";
+  const activeSteerDismissKey =
+    activeSession && activeSteer
+      ? `${activeSession.sessionId}:${activeSteer.finishedAt ?? activeSteer.startedAt}`
+      : "";
+  const showSteerFeedback =
+    activeSession !== null &&
+    !isActiveDesktopApp &&
+    (isSteeringNow ||
+      (activeSteer !== undefined && !dismissedSteerKeys.has(activeSteerDismissKey)));
 
   const loadSingleFileDiff = (filePath: string): void => {
     if (!client || !activeSessionCwd) {
@@ -1369,6 +1390,11 @@ export function RadarView({
           </span>
           <span>
             {isPinned ? "★ " : ""}
+            {session.lastSteer?.status === "running"
+              ? "Steering… · "
+              : session.lastSteer?.status === "error"
+                ? "Steer err · "
+                : ""}
             {session.estimatedCostUsd && session.estimatedCostUsd >= 0.01
               ? `$${session.estimatedCostUsd.toFixed(2)} · `
               : ""}
@@ -1715,7 +1741,7 @@ export function RadarView({
                   onSubmit={(event) => {
                     event.preventDefault();
                     const trimmed = steerPrompt.trim();
-                    if (trimmed === "" || isSteering) {
+                    if (trimmed === "" || isSteeringNow) {
                       return;
                     }
                     if (isActiveDesktopApp) {
@@ -1738,7 +1764,7 @@ export function RadarView({
                     aria-label="Quick prompt"
                     className="input-control steer-preset-select"
                     value=""
-                    disabled={isSteering}
+                    disabled={isSteeringNow}
                     onChange={(event) => {
                       if (event.target.value !== "") {
                         setSteerPrompt(event.target.value);
@@ -1762,7 +1788,7 @@ export function RadarView({
                           : "input-control steer-perm-select"
                       }
                       value={steerPermissionMode}
-                      disabled={isSteering}
+                      disabled={isSteeringNow}
                       onChange={(event) =>
                         updateSteerPermissionMode(parsePermissionMode(event.target.value))
                       }
@@ -1786,7 +1812,7 @@ export function RadarView({
                         : `Send follow-up prompt to ${activeSession.harness} (${activeSession.shortId})...`
                     }
                     value={steerPrompt}
-                    disabled={isSteering}
+                    disabled={isSteeringNow}
                     onChange={(event) => setSteerPrompt(event.target.value)}
                     onKeyDown={(event) => {
                       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -1807,12 +1833,102 @@ export function RadarView({
                     <button
                       type="submit"
                       className="btn btn-primary"
-                      disabled={!onSteerSession || steerPrompt.trim() === "" || isSteering}
+                      disabled={!onSteerSession || steerPrompt.trim() === "" || isSteeringNow}
                     >
-                      {isSteering ? "Sending..." : "Send prompt"}
+                      {isSteeringNow ? "Steering..." : "Send prompt"}
                     </button>
                   )}
                 </form>
+
+                {showSteerFeedback ? (
+                  <div
+                    className={`steer-feedback steer-feedback-${
+                      isSteeringNow ? "running" : activeSteer?.status ?? "done"
+                    }`}
+                    role="status"
+                  >
+                    <div className="steer-feedback-header">
+                      <div className="steer-feedback-meta">
+                        <span
+                          className={`stamp ${
+                            isSteeringNow
+                              ? "stamp-new"
+                              : activeSteer?.status === "error"
+                                ? "stamp-hold"
+                                : "stamp-ok"
+                          }`}
+                        >
+                          {isSteeringNow
+                            ? "Steering..."
+                            : activeSteer?.status === "error"
+                              ? "Steer failed"
+                              : "Steer done"}
+                        </span>
+                        {(activeSteer?.permissionMode ?? (isSteeringNow ? steerPermissionMode : undefined)) ? (
+                          <span className="code-chip">
+                            mode: {activeSteer?.permissionMode ?? steerPermissionMode}
+                          </span>
+                        ) : null}
+                        {activeSteer?.prompt ? (
+                          <span className="ledger-row-note" style={{ margin: 0 }}>
+                            “{activeSteer.prompt}”
+                          </span>
+                        ) : null}
+                        {!isSteeringNow && activeSteer?.finishedAt ? (
+                          <span className="ledger-row-note" style={{ margin: 0 }}>
+                            · {formatRelativeAge(activeSteer.finishedAt)}
+                          </span>
+                        ) : null}
+                      </div>
+                      {!isSteeringNow && activeSteer ? (
+                        <div className="steer-feedback-actions">
+                          {activeSteer.status === "error" &&
+                          activeSteer.permissionMode !== "bypass" ? (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => {
+                                updateSteerPermissionMode("bypass");
+                                if (activeSteer.prompt) {
+                                  setSteerPrompt(activeSteer.prompt);
+                                }
+                                window.setTimeout(() => steerInputRef.current?.focus(), 0);
+                              }}
+                            >
+                              Retry with Bypass
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() =>
+                              setDismissedSteerKeys((previous) => {
+                                const next = new Set(previous);
+                                next.add(activeSteerDismissKey);
+                                return next;
+                              })
+                            }
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                    {isSteeringNow ? (
+                      <p className="ledger-row-note" style={{ margin: 0 }}>
+                        Running in background — safe to switch tabs or watch progress on Fleet Board.
+                      </p>
+                    ) : activeSteer?.status === "error" ? (
+                      <pre className="steer-feedback-output">
+                        {activeSteer.error || "Steer command failed."}
+                      </pre>
+                    ) : (
+                      <pre className="steer-feedback-output">
+                        {activeSteer?.output || "Turn completed (see Activity Timeline)."}
+                      </pre>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
