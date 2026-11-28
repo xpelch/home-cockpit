@@ -138,4 +138,32 @@ describe("TelemetryView", () => {
     await user.click(screen.getByRole("button", { name: "Architecture refactor" }));
     expect(onSelectSession).toHaveBeenCalledWith("sess-top-1");
   });
+
+  it("formats large USD amounts with commas and renders Y-axis scale ticks", () => {
+    render(
+      <TelemetryView
+        state={{
+          status: "success",
+          data: {
+            ...sampleTelemetry,
+            totalCostUsd: 6763.4,
+            totalCacheSavingsUsd: 76421.9,
+            daily: [
+              { ...sampleTelemetry.daily[0]!, totalCostUsd: 1200, claudeCostUsd: 1200 },
+              { ...sampleTelemetry.daily[1]!, totalCostUsd: 1850, claudeCostUsd: 1850 },
+            ],
+          },
+        }}
+        days={7}
+        onChangeDays={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("$6,763")).toBeVisible();
+    expect(screen.getByText("$76,422")).toBeVisible();
+    const chart = screen.getByRole("img", { name: "Daily estimated spend bar chart" });
+    expect(chart).toHaveTextContent("$0");
+    expect(chart).toHaveTextContent("$2,000");
+  });
 });

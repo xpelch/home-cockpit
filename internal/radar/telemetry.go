@@ -319,7 +319,7 @@ func (scanner *Scanner) ComputeTelemetry(
 
 		repoKey := strings.TrimSpace(matchedRepo)
 		if repoKey == "" {
-			repoKey = "external"
+			repoKey = fallbackTelemetryRepoName(record.cwd, scanner.userHomeDir)
 		}
 		repoAgg, ok := repoMap[repoKey]
 		if !ok {
@@ -1118,6 +1118,13 @@ func parseAntigravityTelemetryFile(
 				} else if parsed.Type == "USER_INPUT" && firstUserPrompt == "" {
 					firstUserPrompt = extractAntigravityUserRequest(parsed.Content)
 				}
+				for _, rawURI := range fileURIRegex.FindAllString(parsed.Content, -1) {
+					if decoded := decodeFileURI(rawURI); decoded != "" {
+						if normalized := normalizeCandidateDir(decoded); normalized != "" {
+							workspaceRoots = appendUniquePath(workspaceRoots, normalized)
+						}
+					}
+				}
 				for _, toolCall := range parsed.ToolCalls {
 					for _, key := range []string{"Path", "path", "Cwd", "cwd"} {
 						rawArg, exists := toolCall.Args[key]
@@ -1176,4 +1183,24 @@ func parseAntigravityTelemetryFile(
 		cacheSavingsUSD: savingsUSD,
 		lastActivityAt:  lastTime,
 	}, true
+}
+
+func fallbackTelemetryRepoName(cwd string, userHomeDir string) string {
+	trimmed := strings.TrimSpace(cwd)
+	if trimmed == "" {
+		return "external"
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(trimmed))
+	base := filepath.Base(cleaned)
+	if base == "" || base == "." || base == string(filepath.Separator) || strings.HasSuffix(base, ":") {
+		return "external"
+	}
+	if userHomeDir != "" && normalizePath(cleaned) == normalizePath(userHomeDir) {
+		return "external"
+	}
+	tempDir := os.TempDir()
+	if tempDir != "" && isSameOrNested(normalizePath(cleaned), normalizePath(tempDir)) {
+		return "external"
+	}
+	return base
 }

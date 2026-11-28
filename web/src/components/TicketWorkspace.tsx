@@ -243,6 +243,16 @@ export function TicketWorkspace({
   }, [orderedFiles, selectedFile]);
 
   const prHref = ticket.matchedPr?.url ?? ticket.prUrl;
+  const matchedPrState = ticket.matchedPr?.state?.toUpperCase();
+  const isClosedOrMergedPr =
+    matchedPrState === "CLOSED" || matchedPrState === "MERGED";
+  const showStageStamp = !(isClosedOrMergedPr && ticket.stage === "pr-ready");
+  const openPrLabel =
+    matchedPrState === "MERGED"
+      ? "View Merged PR"
+      : matchedPrState === "CLOSED"
+        ? "View Closed PR"
+        : "Open PR";
   const stageTone = stageStampTone(ticket.stage);
 
   return (
@@ -273,9 +283,16 @@ export function TicketWorkspace({
             ) : (
               <span className="code-chip">{ticket.repo}</span>
             )}
-            <Tooltip content={ticketStageTooltip(ticket.stage)}>
-              <span className={`stamp stamp-${stageTone}`}>{ticket.stageLabel}</span>
-            </Tooltip>
+            {showStageStamp ? (
+              <Tooltip content={ticketStageTooltip(ticket.stage)}>
+                <span className={`stamp stamp-${stageTone}`}>{ticket.stageLabel}</span>
+              </Tooltip>
+            ) : null}
+            {ticket.matchedPr && isClosedOrMergedPr ? (
+              <span className={`stamp ${matchedPrState === "MERGED" ? "stamp-ok" : "stamp-other"}`}>
+                PR #{ticket.matchedPr.number} {matchedPrState}
+              </span>
+            ) : null}
             {isTicketReadyToMerge(ticket, repos) ? (
               <span className="stamp stamp-ok">Ready to merge</span>
             ) : null}
@@ -296,7 +313,7 @@ export function TicketWorkspace({
           </button>
           {prHref ? (
             <a href={prHref} target="_blank" rel="noreferrer" className="btn">
-              Open PR
+              {openPrLabel}
             </a>
           ) : null}
           <ActionMenu
@@ -359,7 +376,10 @@ export function TicketWorkspace({
           className="nav-tab"
           onClick={() => setSubTab("pr")}
         >
-          PR &amp; CI{ticket.matchedPr ? ` (#${ticket.matchedPr.number})` : ""}
+          PR &amp; CI
+          {ticket.matchedPr
+            ? ` (#${ticket.matchedPr.number}${isClosedOrMergedPr && matchedPrState ? ` · ${matchedPrState}` : ""})`
+            : ""}
         </button>
         <button
           type="button"

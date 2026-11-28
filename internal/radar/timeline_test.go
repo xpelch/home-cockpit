@@ -129,3 +129,35 @@ func TestReadSessionTimeline_ValidationAndNotFound(t *testing.T) {
 		t.Fatalf("expected ErrSessionNotFound, got %v", err)
 	}
 }
+
+func TestReadSessionTimeline_FillsMissingTimestamps(t *testing.T) {
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	claudeDir := filepath.Join(homeDir, ".claude", "projects", "demo")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	lines := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-11-27T10:00:00Z","message":{"role":"user","content":"<cross-session-message from=\"local_1\" from-name=\"Coordinator\">Merge status?</cross-session-message>"}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"All gates passed"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(claudeDir, "missing-ts-1.jsonl"), []byte(lines), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	scanner := NewScannerWithHome(homeDir, 24*time.Hour, nil)
+	timeline, err := scanner.ReadSessionTimeline("claude", "missing-ts-1", 10)
+	if err != nil {
+		t.Fatalf("ReadSessionTimeline: %v", err)
+	}
+	if len(timeline.Events) != 2 {
+		t.Fatalf("len(Events) = %d, want 2", len(timeline.Events))
+	}
+	if timeline.Events[0].At.IsZero() || timeline.Events[0].At.Year() < 2020 {
+		t.Fatalf("expected inherited timestamp, got %v", timeline.Events[0].At)
+	}
+	if timeline.Events[1].Summary != "[From Coordinator] Merge status?" {
+		t.Fatalf("unexpected sanitized summary: %q", timeline.Events[1].Summary)
+	}
+}

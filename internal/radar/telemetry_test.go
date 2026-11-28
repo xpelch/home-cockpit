@@ -98,3 +98,45 @@ func TestComputeTelemetry_AggregatesHarnessesAndDedupesClaudeStreaming(t *testin
 func jsonQuote(raw string) string {
 	return `"` + strings.ReplaceAll(raw, `\`, `\\`) + `"`
 }
+
+func TestComputeTelemetry_InfersAntigravityURIAndFolderRepoName(t *testing.T) {
+	base := t.TempDir()
+	fakeHome := filepath.Join(base, "userhome")
+	homeRoot := filepath.Join(base, "home-repo")
+	cockpitDir := "/Projects/home-cockpit"
+	now := time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC)
+
+	claudeDir := filepath.Join(fakeHome, ".claude", "projects", "cockpit")
+	agyDir := filepath.Join(fakeHome, ".gemini", "antigravity", "brain", "agy-uri-1", ".system_generated", "logs")
+	for _, dir := range []string{claudeDir, agyDir, homeRoot} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+
+	claudeFile := filepath.Join(claudeDir, "cockpit-1.jsonl")
+	claudeLine := `{"type":"assistant","timestamp":"2026-11-27T14:00:00Z","cwd":` + jsonQuote(cockpitDir) + `,"customTitle":"Cockpit work","message":{"id":"msg-c1","model":"claude-sonnet-5-5","usage":{"input_tokens":10000,"output_tokens":1000}}}` + "\n"
+	writeFileWithMTime(t, claudeFile, claudeLine, now.Add(-10*time.Minute))
+
+	uriPath := "file:///" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(homeRoot, "AGENTS.md")), "/")
+	agyFile := filepath.Join(agyDir, "transcript.jsonl")
+	agyLines := strings.Join([]string{
+		`{"type":"USER_INPUT","created_at":"2026-11-27T14:05:00Z","content":"<USER_REQUEST>Check AGENTS</USER_REQUEST>"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-11-27T14:06:00Z","model":"gemini-3-pro","input_tokens":5000,"output_tokens":500,"content":"Read ` + uriPath + `"}`,
+	}, "\n") + "\n"
+	writeFileWithMTime(t, agyFile, agyLines, now.Add(-5*time.Minute))
+
+	scanner := NewScannerWithHome(fakeHome, 24*time.Hour, fixedClock{now: now})
+	telemetry := scanner.ComputeTelemetry(context.Background(), homeRoot, nil, nil, 7)
+
+	seenRepos := make(map[string]bool)
+	for _, row := range telemetry.ByRepo {
+		seenRepos[row.Repo] = true
+	}
+	if !seenRepos["home-repo"] {
+		t.Fatalf("expected Antigravity file:/// session attributed to home-repo, got %+v", telemetry.ByRepo)
+	}
+	if !seenRepos["home-cockpit"] {
+		t.Fatalf("expected non-workspace dir to fall back to folder name home-cockpit, got %+v", telemetry.ByRepo)
+	}
+}

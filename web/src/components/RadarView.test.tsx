@@ -412,4 +412,33 @@ describe("RadarView context bar controls", () => {
     expect(screen.getByText("Steer done")).toBeVisible();
     expect(screen.getByText("Merged PR #282 cleanly.")).toBeVisible();
   });
+
+  it("omits absurd ages for zero timestamps in Activity Timeline", async () => {
+    const session = buildSession({ harness: "claude", surface: "cli" });
+    const fetchSessionTimeline = vi.fn().mockResolvedValue({
+      harness: "claude",
+      sessionId: session.sessionId,
+      surface: "cli",
+      events: [
+        {
+          kind: "assistant",
+          at: "0001-01-01T00:00:00Z",
+          summary: "Coordinator update cleanly parsed",
+        },
+      ],
+    });
+    const stubClient = createTimelineStubClient(fetchSessionTimeline);
+
+    render(
+      <RadarView
+        radar={buildSnapshot(session)}
+        client={stubClient}
+        onCopyResume={vi.fn()}
+        onOpenEditor={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Coordinator update cleanly parsed")).toBeVisible();
+    expect(screen.queryByText(/73\d+d ago/)).not.toBeInTheDocument();
+  });
 });

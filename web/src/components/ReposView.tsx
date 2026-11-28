@@ -426,9 +426,15 @@ export function ReposView({
                         }}
                       >
                         <div className="master-item-top">
-                          <span className="master-item-left-meta">
+                          <span className="master-item-left-meta" style={{ flex: "1 1 auto" }}>
                             <span className={`status-dot status-dot-${wtTone}`} />
-                            <span className="code-chip">{worktree.branch}</span>
+                            <span
+                              className="code-chip"
+                              title={worktree.branch}
+                              style={{ minWidth: 0, flex: "0 1 auto" }}
+                            >
+                              {worktree.branch}
+                            </span>
                           </span>
                           <span>{worktreeSafetyLabel(worktree)}</span>
                         </div>

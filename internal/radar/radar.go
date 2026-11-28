@@ -539,8 +539,62 @@ func claudeRateLimitResetsAt(parsed claudeLine) time.Time {
 	return time.Unix(resetsAt, 0).UTC()
 }
 
+var (
+	crossSessionMsgPattern = regexp.MustCompile(`(?is)(?:Another Claude session sent a message:\s*)?<cross-session-message([^>]*)>(.*?)(?:</cross-session-message>|$)`)
+	crossSessionFromRegex  = regexp.MustCompile(`(?i)from-name\s*=\s*"([^"]+)"`)
+	uploadMentionPattern   = regexp.MustCompile(`@"([^"]*[/\\]uploads[/\\][^"]+)"|@([^\s"]*[/\\]uploads[/\\]\S+)`)
+)
+
+func sanitizeReadableText(raw string) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(text), "<cross-session-message") {
+		text = crossSessionMsgPattern.ReplaceAllStringFunc(text, func(match string) string {
+			sub := crossSessionMsgPattern.FindStringSubmatch(match)
+			if len(sub) < 3 {
+				return match
+			}
+			attrs := sub[1]
+			body := strings.TrimSpace(sub[2])
+			fromName := ""
+			if fromMatch := crossSessionFromRegex.FindStringSubmatch(attrs); len(fromMatch) >= 2 {
+				fromName = strings.TrimSpace(fromMatch[1])
+			}
+			if fromName != "" && body != "" {
+				return "[From " + fromName + "] " + body
+			}
+			if fromName != "" {
+				return "[From " + fromName + "]"
+			}
+			return body
+		})
+	}
+	if strings.Contains(text, "@") {
+		replaced := uploadMentionPattern.ReplaceAllStringFunc(text, func(match string) string {
+			sub := uploadMentionPattern.FindStringSubmatch(match)
+			path := ""
+			if len(sub) >= 3 {
+				if sub[1] != "" {
+					path = sub[1]
+				} else {
+					path = sub[2]
+				}
+			}
+			base := filepath.Base(filepath.FromSlash(strings.ReplaceAll(path, `\`, "/")))
+			if base == "." || base == string(filepath.Separator) || base == "" {
+				return "[attachment]"
+			}
+			return "[file: " + base + "]"
+		})
+		text = replaced
+	}
+	return strings.TrimSpace(text)
+}
+
 func compactSnippet(raw string) string {
-	fields := strings.Fields(raw)
+	fields := strings.Fields(sanitizeReadableText(raw))
 	if len(fields) == 0 {
 		return ""
 	}
@@ -1172,7 +1226,7 @@ func inferClaudeContextWindow(model string) int {
 }
 
 func compactPromptTitle(prompt string) string {
-	trimmed := strings.TrimSpace(prompt)
+	trimmed := strings.TrimSpace(sanitizeReadableText(prompt))
 	if trimmed == "" {
 		return ""
 	}

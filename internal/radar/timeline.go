@@ -101,6 +101,7 @@ func (scanner *Scanner) ReadSessionTimeline(
 	if len(chronological) > limit {
 		chronological = chronological[len(chronological)-limit:]
 	}
+	fillMissingEventTimestamps(chronological)
 
 	newestFirst := make([]SessionEvent, len(chronological))
 	for index := range chronological {
@@ -520,4 +521,23 @@ func compactTarget(raw string) string {
 		return joined
 	}
 	return string(runes[:93]) + "..."
+}
+
+func fillMissingEventTimestamps(events []SessionEvent) {
+	var lastValid time.Time
+	for index := range events {
+		if !events[index].At.IsZero() {
+			lastValid = events[index].At
+		} else if !lastValid.IsZero() {
+			events[index].At = lastValid
+		}
+	}
+	var nextValid time.Time
+	for index := len(events) - 1; index >= 0; index-- {
+		if !events[index].At.IsZero() {
+			nextValid = events[index].At
+		} else if !nextValid.IsZero() {
+			events[index].At = nextValid
+		}
+	}
 }

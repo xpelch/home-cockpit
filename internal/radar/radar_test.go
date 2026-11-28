@@ -560,3 +560,20 @@ func TestParseClaudeSession_PostCompactPreserves1MContextWindow(t *testing.T) {
 		t.Fatalf("unexpected post-compact claude session: %+v", session)
 	}
 }
+
+func TestSanitizeReadableText_StripsXMLAndUploadPaths(t *testing.T) {
+	xmlInput := `Another Claude session sent a message: <cross-session-message from="local_65b6" from-name="Coordinator - Ember">Merged PR #1200 cleanly.</cross-session-message>`
+	if got := compactSnippet(xmlInput); got != "[From Coordinator - Ember] Merged PR #1200 cleanly." {
+		t.Fatalf("compactSnippet xml = %q", got)
+	}
+
+	unclosedXML := `<cross-session-message from="local_65b6" from-name="Coordinator - Ember">Please run gates`
+	if got := compactPromptTitle(unclosedXML); got != "[From Coordinator - Ember] Please run gates" {
+		t.Fatalf("compactPromptTitle unclosed xml = %q", got)
+	}
+
+	uploadInput := `@"C:\Users\lib\.claude\uploads\38a862a7-75a3-4203.png" Fix spacing`
+	if got := compactPromptTitle(uploadInput); got != "[file: 38a862a7-75a3-4203.png] Fix spacing" {
+		t.Fatalf("compactPromptTitle upload = %q", got)
+	}
+}

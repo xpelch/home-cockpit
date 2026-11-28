@@ -30,9 +30,36 @@ const dayWindowOptions: readonly { readonly days: number; readonly label: string
 
 function formatUSD(amount: number): string {
   if (amount >= 1000) {
-    return `$${amount.toFixed(0)}`;
+    return `$${Math.round(amount).toLocaleString("en-US")}`;
   }
-  return `$${amount.toFixed(2)}`;
+  return `$${amount.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function computeNiceAxisMax(rawMax: number): number {
+  if (rawMax <= 0.01) {
+    return 1;
+  }
+  const stepBase = Math.pow(10, Math.floor(Math.log10(rawMax)));
+  for (const multiplier of [1, 1.5, 2, 3, 5, 6, 9, 10]) {
+    const candidate = stepBase * multiplier;
+    if (candidate >= rawMax) {
+      return candidate;
+    }
+  }
+  return stepBase * 10;
+}
+
+function formatAxisUSD(amount: number): string {
+  if (amount <= 0) {
+    return "$0";
+  }
+  if (amount >= 10) {
+    return `$${Math.round(amount).toLocaleString("en-US")}`;
+  }
+  return `$${amount.toFixed(1)}`;
 }
 
 function formatTokensCompact(tokens: number): string {
@@ -130,10 +157,14 @@ function TelemetryBody({
     0.01,
     ...data.daily.map((bucket) => bucket.totalCostUsd),
   );
+  const yAxisMax = computeNiceAxisMax(maxDailyCost);
   const chartWidth = 680;
   const chartHeight = 160;
-  const slotWidth = data.daily.length > 0 ? chartWidth / data.daily.length : chartWidth;
+  const leftPad = 56;
+  const plotWidth = chartWidth - leftPad;
+  const slotWidth = data.daily.length > 0 ? plotWidth / data.daily.length : plotWidth;
   const barWidth = Math.max(8, Math.min(34, slotWidth - 6));
+  const yTicks = [0, yAxisMax / 3, (yAxisMax * 2) / 3, yAxisMax];
 
   return (
     <div className="telemetry-stack">
@@ -198,12 +229,35 @@ function TelemetryBody({
             role="img"
             aria-label="Daily estimated spend bar chart"
           >
-            <line x1={0} y1={chartHeight} x2={chartWidth} y2={chartHeight} stroke="var(--rule-strong)" />
+            {yTicks.map((tickVal, tickIdx) => {
+              const yPos = chartHeight - (tickVal / yAxisMax) * (chartHeight - 12);
+              return (
+                <g key={`y-${tickIdx}`}>
+                  <line
+                    x1={leftPad}
+                    y1={yPos}
+                    x2={chartWidth}
+                    y2={yPos}
+                    stroke={tickIdx === 0 ? "var(--rule-strong)" : "var(--rule)"}
+                    strokeDasharray={tickIdx === 0 ? undefined : "3 3"}
+                  />
+                  <text
+                    x={leftPad - 8}
+                    y={yPos + 3}
+                    textAnchor="end"
+                    fontSize="10"
+                    fill="var(--muted)"
+                  >
+                    {formatAxisUSD(tickVal)}
+                  </text>
+                </g>
+              );
+            })}
             {data.daily.map((bucket, idx) => {
-              const xPos = idx * slotWidth + (slotWidth - barWidth) / 2;
-              const claudeH = (bucket.claudeCostUsd / maxDailyCost) * (chartHeight - 10);
-              const codexH = (bucket.codexCostUsd / maxDailyCost) * (chartHeight - 10);
-              const agyH = (bucket.antigravityCostUsd / maxDailyCost) * (chartHeight - 10);
+              const xPos = leftPad + idx * slotWidth + (slotWidth - barWidth) / 2;
+              const claudeH = (bucket.claudeCostUsd / yAxisMax) * (chartHeight - 12);
+              const codexH = (bucket.codexCostUsd / yAxisMax) * (chartHeight - 12);
+              const agyH = (bucket.antigravityCostUsd / yAxisMax) * (chartHeight - 12);
               const claudeY = chartHeight - claudeH;
               const codexY = claudeY - codexH;
               const agyY = codexY - agyH;

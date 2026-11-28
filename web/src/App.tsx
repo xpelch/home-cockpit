@@ -141,7 +141,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const sidebarResize = useResizableWidth("home-cockpit-sidebar-width", 232, 180, 400);
-  const masterResize = useResizableWidth("home-cockpit-master-width", 330, 220, 600);
+  const masterResize = useResizableWidth("home-cockpit-master-width", 310, 265, 600);
 
   const showToast = useCallback((message: string, undoAction?: () => void): void => {
     setToast({ message, undoAction });

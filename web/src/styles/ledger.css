@@ -815,9 +815,17 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 28px;
   font-size: 0.78rem;
   font-weight: 500;
   color: var(--muted);
+}
+
+.filter-field input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 /* Detail Cards & Metadata */
@@ -2102,9 +2110,49 @@ a {
 
 .steer-form {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
+}
+
+.steer-form-row {
+  display: flex;
   align-items: center;
+  gap: 8px;
+}
+
+.steer-form-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.steer-shortcut-hint {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.master-item-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.master-foot-warn {
+  color: var(--hold);
+  font-weight: 600;
+}
+
+.master-foot-active {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .steer-feedback {
@@ -2352,8 +2400,9 @@ a {
 }
 
 .fleet-card-actions .btn {
-  padding: 3px 8px;
-  font-size: 0.72rem;
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 0.74rem;
 }
 
 .fleet-steer-pill {
@@ -2584,6 +2633,7 @@ a {
 .telemetry-two-col {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  align-items: start;
   gap: 12px;
 }
 
@@ -2615,7 +2665,10 @@ a {
   appearance: none;
   background: transparent;
   border: none;
-  padding: 0;
+  padding: 4px 0;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
   font-family: var(--font-ui);
   font-size: inherit;
   font-weight: 600;
@@ -2712,8 +2765,11 @@ a {
   appearance: none;
   background: transparent;
   border: none;
-  padding: 2px 6px;
+  padding: 4px 8px;
+  min-height: 28px;
   border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
   font-family: var(--font-ui);
   font-size: 0.82rem;
   font-weight: 500;
@@ -2747,7 +2803,8 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  min-height: 28px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-family: var(--font-ui);
   font-size: 0.74rem;
@@ -2772,7 +2829,8 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
+  min-height: 28px;
+  padding: 4px 10px;
   font-size: 0.76rem;
   color: var(--muted);
 }
@@ -2931,22 +2989,25 @@ a {
 
 .select-control-compact {
   font-size: 0.78rem;
-  padding: 4px 8px;
+  min-height: 30px;
+  padding: 5px 8px;
   min-width: 0;
 }
 
 .steer-preset-select {
   flex: 0 1 186px;
   min-width: 152px;
+  min-height: 30px;
   font-size: 0.8rem;
-  padding: 6px 8px;
+  padding: 5px 8px;
 }
 
 .steer-perm-select {
   flex: 0 1 138px;
   min-width: 118px;
+  min-height: 30px;
   font-size: 0.8rem;
-  padding: 6px 8px;
+  padding: 5px 8px;
 }
 
 .steer-perm-bypass {
@@ -3057,8 +3118,8 @@ a {
 .fleet-card-select {
   margin-top: 2px;
   flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   accent-color: var(--accent);
   cursor: pointer;
 }

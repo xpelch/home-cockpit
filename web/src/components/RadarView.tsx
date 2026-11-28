@@ -232,8 +232,11 @@ function CacheCountdown({ session }: { readonly session: AgentSession }): ReactN
 }
 
 function formatRelativeAge(isoTimestamp: string): string {
+  if (!isoTimestamp) {
+    return "";
+  }
   const parsedMs = Date.parse(isoTimestamp);
-  if (Number.isNaN(parsedMs)) {
+  if (Number.isNaN(parsedMs) || parsedMs < Date.UTC(2000, 0, 1)) {
     return "";
   }
   const diffSec = Math.max(0, Math.floor((Date.now() - parsedMs) / 1000));
@@ -1369,6 +1372,17 @@ export function RadarView({
     const isPinned = pinnedSet.has(session.sessionId);
     const age = formatRelativeAge(session.lastActivityAt);
     const metrics = sessionContextMetrics(session);
+    const costLabel =
+      session.estimatedCostUsd && session.estimatedCostUsd >= 0.01
+        ? `$${session.estimatedCostUsd.toFixed(2)}`
+        : "";
+    const ctxLabel = metrics.effectiveLimit > 0 ? `${metrics.pct}% ctx` : "";
+    const steerLabel =
+      session.lastSteer?.status === "running"
+        ? "Steering…"
+        : session.lastSteer?.status === "error"
+          ? "Steer err"
+          : "";
     return (
       <button
         key={session.sessionId}
@@ -1383,22 +1397,15 @@ export function RadarView({
             <span className={`status-dot status-dot-${sessionDotTone(session)}`} />
             <span className="code-chip">{formatCompactHarnessChip(session)}</span>
             {session.matchedRepo ? (
-              <span className="master-item-repo-label">{session.matchedRepo}</span>
+              <span className="master-item-repo-label" title={session.matchedRepo}>
+                {session.matchedRepo}
+              </span>
             ) : (
               <span>{session.shortId}</span>
             )}
           </span>
           <span>
             {isPinned ? "★ " : ""}
-            {session.lastSteer?.status === "running"
-              ? "Steering… · "
-              : session.lastSteer?.status === "error"
-                ? "Steer err · "
-                : ""}
-            {session.estimatedCostUsd && session.estimatedCostUsd >= 0.01
-              ? `$${session.estimatedCostUsd.toFixed(2)} · `
-              : ""}
-            {metrics.effectiveLimit > 0 ? `${metrics.pct}% · ` : ""}
             {age}
           </span>
         </div>
@@ -1409,6 +1416,23 @@ export function RadarView({
           </p>
         ) : session.branch ? (
           <p className="master-item-snippet">{session.branch}</p>
+        ) : null}
+        {steerLabel || costLabel || ctxLabel ? (
+          <div className="master-item-foot">
+            {steerLabel ? (
+              <span
+                className={
+                  session.lastSteer?.status === "error"
+                    ? "master-foot-warn"
+                    : "master-foot-active"
+                }
+              >
+                {steerLabel}
+              </span>
+            ) : null}
+            {costLabel ? <span>{costLabel}</span> : null}
+            {ctxLabel ? <span>{ctxLabel}</span> : null}
+          </div>
         ) : null}
       </button>
     );
@@ -1760,84 +1784,89 @@ export function RadarView({
                     }
                   }}
                 >
-                  <select
-                    aria-label="Quick prompt"
-                    className="input-control steer-preset-select"
-                    value=""
-                    disabled={isSteeringNow}
-                    onChange={(event) => {
-                      if (event.target.value !== "") {
-                        setSteerPrompt(event.target.value);
+                  <div className="steer-form-row">
+                    <input
+                      ref={steerInputRef}
+                      type="text"
+                      aria-label="Follow-up prompt"
+                      className="input-control"
+                      style={{ flex: "1 1 auto", minWidth: 0 }}
+                      placeholder={
+                        isActiveDesktopApp
+                          ? "Type follow-up prompt to copy for Antigravity App..."
+                          : `Send follow-up prompt to ${activeSession.harness} (${activeSession.shortId})...`
                       }
-                    }}
-                  >
-                    <option value="">Quick prompt...</option>
-                    {quickSteerPrompts.map((preset) => (
-                      <option key={preset} value={preset}>
-                        {preset}
-                      </option>
-                    ))}
-                  </select>
-                  {!isActiveDesktopApp ? (
-                    <select
-                      aria-label="Steer permission mode"
-                      title="CLI permission mode used for Steer and Resume in Terminal"
-                      className={
-                        steerPermissionMode === "bypass"
-                          ? "input-control steer-perm-select steer-perm-bypass"
-                          : "input-control steer-perm-select"
-                      }
-                      value={steerPermissionMode}
+                      value={steerPrompt}
                       disabled={isSteeringNow}
-                      onChange={(event) =>
-                        updateSteerPermissionMode(parsePermissionMode(event.target.value))
-                      }
+                      onChange={(event) => setSteerPrompt(event.target.value)}
+                      onKeyDown={(event) => {
+                        if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                          event.preventDefault();
+                          event.currentTarget.form?.requestSubmit();
+                        }
+                      }}
+                    />
+                    {isActiveDesktopApp ? (
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={steerPrompt.trim() === ""}
+                      >
+                        Copy prompt
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={!onSteerSession || steerPrompt.trim() === "" || isSteeringNow}
+                      >
+                        {isSteeringNow ? "Steering..." : "Send prompt"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="steer-form-controls">
+                    <select
+                      aria-label="Quick prompt"
+                      className="input-control steer-preset-select"
+                      value=""
+                      disabled={isSteeringNow}
+                      onChange={(event) => {
+                        if (event.target.value !== "") {
+                          setSteerPrompt(event.target.value);
+                        }
+                      }}
                     >
-                      {permissionModeOptions.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
+                      <option value="">Quick prompt...</option>
+                      {quickSteerPrompts.map((preset) => (
+                        <option key={preset} value={preset}>
+                          {preset}
                         </option>
                       ))}
                     </select>
-                  ) : null}
-                  <input
-                    ref={steerInputRef}
-                    type="text"
-                    aria-label="Follow-up prompt"
-                    className="input-control"
-                    style={{ flex: "1 1 220px", minWidth: 0 }}
-                    placeholder={
-                      isActiveDesktopApp
-                        ? "Type follow-up prompt to copy for Antigravity App..."
-                        : `Send follow-up prompt to ${activeSession.harness} (${activeSession.shortId})...`
-                    }
-                    value={steerPrompt}
-                    disabled={isSteeringNow}
-                    onChange={(event) => setSteerPrompt(event.target.value)}
-                    onKeyDown={(event) => {
-                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                        event.preventDefault();
-                        event.currentTarget.form?.requestSubmit();
-                      }
-                    }}
-                  />
-                  {isActiveDesktopApp ? (
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      disabled={steerPrompt.trim() === ""}
-                    >
-                      Copy prompt
-                    </button>
-                  ) : (
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      disabled={!onSteerSession || steerPrompt.trim() === "" || isSteeringNow}
-                    >
-                      {isSteeringNow ? "Steering..." : "Send prompt"}
-                    </button>
-                  )}
+                    {!isActiveDesktopApp ? (
+                      <select
+                        aria-label="Steer permission mode"
+                        title="CLI permission mode used for Steer and Resume in Terminal"
+                        className={
+                          steerPermissionMode === "bypass"
+                            ? "input-control steer-perm-select steer-perm-bypass"
+                            : "input-control steer-perm-select"
+                        }
+                        value={steerPermissionMode}
+                        disabled={isSteeringNow}
+                        onChange={(event) =>
+                          updateSteerPermissionMode(parsePermissionMode(event.target.value))
+                        }
+                      >
+                        {permissionModeOptions.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                    <span className="steer-shortcut-hint">Ctrl+Enter to send</span>
+                  </div>
                 </form>
 
                 {showSteerFeedback ? (
