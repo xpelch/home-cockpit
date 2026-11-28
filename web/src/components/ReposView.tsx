@@ -5,6 +5,7 @@ import { useResizableWidth } from "../domain/useResizableWidth";
 import type {
   AgentSession,
   AsyncState,
+  CommitDetails,
   FileDiffPreview,
   OpenTerminalInput,
   RadarSnapshot,
@@ -13,6 +14,7 @@ import type {
   WorktreeStatus,
 } from "../domain/types";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
+import { CommitInspectorPanel } from "./CommitInspectorPanel";
 import { DiffViewer, type DiffLineReference } from "./DiffViewer";
 import { InlineMarkdown } from "./MarkdownPreview";
 import { ResizeHandle } from "./ResizeHandle";
@@ -191,8 +193,15 @@ export function ReposView({
   const [fileDiffState, setFileDiffState] = useState<AsyncState<FileDiffPreview> | null>(
     null,
   );
+  const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null);
+  const [commitState, setCommitState] = useState<AsyncState<CommitDetails> | null>(null);
+  const [selectedCommitFile, setSelectedCommitFile] = useState<string | null>(null);
+  const [commitFileState, setCommitFileState] = useState<AsyncState<CommitDetails> | null>(
+    null,
+  );
   const pendingFileSelectRef = useRef<string | null>(null);
   const inspectSeqRef = useRef<number>(0);
+  const commitSeqRef = useRef<number>(0);
 
   const sortedRepos = useMemo(() => [...repos].sort(compareRepos), [repos]);
   const attentionRepos = sortedRepos.filter(repoNeedsAttention);
@@ -284,9 +293,14 @@ export function ReposView({
       return;
     }
     const requestSeq = ++inspectSeqRef.current;
+    commitSeqRef.current++;
     setInspectState({ status: "loading" });
     setSelectedFile(null);
     setFileDiffState(null);
+    setSelectedCommitHash(null);
+    setCommitState(null);
+    setSelectedCommitFile(null);
+    setCommitFileState(null);
     client
       .fetchGitInspect(activeInspectPath, activeBaseBranch)
       .then((inspection) => {
@@ -327,8 +341,69 @@ export function ReposView({
     loadInspection();
   }, [loadInspection]);
 
+  const clearCommitSelection = (): void => {
+    commitSeqRef.current++;
+    setSelectedCommitHash(null);
+    setCommitState(null);
+    setSelectedCommitFile(null);
+    setCommitFileState(null);
+  };
+
   const handleSelectFile = (filePath: string | null): void => {
+    clearCommitSelection();
     loadFileDiff(activeInspectPath, filePath);
+  };
+
+  const handleSelectCommit = (commitHash: string): void => {
+    if (!activeInspectPath) {
+      return;
+    }
+    const requestSeq = ++commitSeqRef.current;
+    setSelectedCommitHash(commitHash);
+    setSelectedCommitFile(null);
+    setCommitFileState(null);
+    setCommitState({ status: "loading" });
+    client
+      .fetchCommitDetails(activeInspectPath, commitHash)
+      .then((details) => {
+        if (commitSeqRef.current === requestSeq) {
+          setCommitState({ status: "success", data: details });
+        }
+      })
+      .catch((error: unknown) => {
+        if (commitSeqRef.current === requestSeq) {
+          const message =
+            error instanceof Error ? error.message : "Failed to inspect commit";
+          setCommitState({ status: "error", message });
+        }
+      });
+  };
+
+  const handleSelectCommitFile = (filePath: string | null): void => {
+    if (!activeInspectPath || !selectedCommitHash) {
+      return;
+    }
+    setSelectedCommitFile(filePath);
+    if (!filePath) {
+      setCommitFileState(null);
+      return;
+    }
+    const requestSeq = ++commitSeqRef.current;
+    setCommitFileState({ status: "loading" });
+    client
+      .fetchCommitDetails(activeInspectPath, selectedCommitHash, filePath)
+      .then((details) => {
+        if (commitSeqRef.current === requestSeq) {
+          setCommitFileState({ status: "success", data: details });
+        }
+      })
+      .catch((error: unknown) => {
+        if (commitSeqRef.current === requestSeq) {
+          const message =
+            error instanceof Error ? error.message : "Failed to inspect commit file diff";
+          setCommitFileState({ status: "error", message });
+        }
+      });
   };
 
   const handleJumpToConflict = (targetPath: string, filePath: string): void => {
@@ -882,7 +957,7 @@ export function ReposView({
                             <button
                               type="button"
                               className={
-                                selectedFile === null
+                                selectedFile === null && !selectedCommitHash
                                   ? "changed-file-btn changed-file-btn-active"
                                   : "changed-file-btn"
                               }
@@ -898,7 +973,7 @@ export function ReposView({
                                   <button
                                     type="button"
                                     className={
-                                      selectedFile === changedFile.path
+                                      !selectedCommitHash && selectedFile === changedFile.path
                                         ? "changed-file-btn changed-file-btn-active"
                                         : "changed-file-btn"
                                     }
@@ -927,17 +1002,30 @@ export function ReposView({
                               <span>{inspectState.data.commits.length}</span>
                             </div>
                             <div className="commit-list">
-                              {inspectState.data.commits.map((commit) => (
-                                <div key={commit.hash} className="commit-row">
-                                  <div className="ledger-row-meta" style={{ marginBottom: 0 }}>
-                                    <span className="code-chip">{commit.shortHash}</span>
-                                    <span className="ledger-row-note" style={{ margin: 0 }}>
-                                      {commit.relativeTime}
-                                    </span>
-                                  </div>
-                                  <div className="commit-subject">{commit.subject}</div>
-                                </div>
-                              ))}
+                              {inspectState.data.commits.map((commit) => {
+                                const isCommitSelected = selectedCommitHash === commit.hash;
+                                return (
+                                  <button
+                                    key={commit.hash}
+                                    type="button"
+                                    aria-pressed={isCommitSelected}
+                                    className={
+                                      isCommitSelected
+                                        ? "commit-row commit-row-btn commit-row-active"
+                                        : "commit-row commit-row-btn"
+                                    }
+                                    onClick={() => handleSelectCommit(commit.hash)}
+                                  >
+                                    <div className="ledger-row-meta" style={{ marginBottom: 0 }}>
+                                      <span className="code-chip">{commit.shortHash}</span>
+                                      <span className="ledger-row-note" style={{ margin: 0 }}>
+                                        {commit.relativeTime}
+                                      </span>
+                                    </div>
+                                    <div className="commit-subject">{commit.subject}</div>
+                                  </button>
+                                );
+                              })}
                             </div>
                           </div>
                         ) : null}
@@ -957,7 +1045,41 @@ export function ReposView({
                   ) : null}
 
                   <div className="diff-main">
-                    {fileDiffState?.status === "loading" ? (
+                    {selectedCommitHash && commitState ? (
+                      <CommitInspectorPanel
+                        commits={inspectState.data.commits}
+                        selectedCommitHash={selectedCommitHash}
+                        commitState={commitState}
+                        selectedCommitFile={selectedCommitFile}
+                        commitFileState={commitFileState}
+                        onSelectCommit={handleSelectCommit}
+                        onSelectCommitFile={handleSelectCommitFile}
+                        onBackToWorkingTree={clearCommitSelection}
+                        onCopyHash={
+                          onCopyText
+                            ? (hash) => onCopyText(hash, `Copied commit ${hash.slice(0, 7)}`)
+                            : undefined
+                        }
+                        onCommentLine={(lineRef: DiffLineReference) => {
+                          const targetSessions = findPathSessions(
+                            activeTarget.path,
+                            activeTarget.repo.name,
+                            activeTarget.kind === "repo",
+                            radar,
+                          );
+                          const primary = targetSessions[0];
+                          const draftText = `Review \`${lineRef.file}:${lineRef.line}\` (commit ${selectedCommitHash.slice(0, 7)}): `;
+                          if (primary && onSteerSessionWithDraft) {
+                            onSteerSessionWithDraft(primary.sessionId, draftText);
+                            return;
+                          }
+                          onCopyText?.(
+                            `${lineRef.file}:${lineRef.line}`,
+                            `Copied ${lineRef.file}:${lineRef.line}`,
+                          );
+                        }}
+                      />
+                    ) : fileDiffState?.status === "loading" ? (
                       <p className="ledger-row-note">Loading diff...</p>
                     ) : fileDiffState?.status === "error" ? (
                       <p className="ledger-row-note" style={{ color: "var(--hold)" }}>

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { CockpitClient } from "../api/client";
 import type {
+  CommitDetails,
   RadarSnapshot,
   RepoStatus,
   WorkingTreeInspection,
@@ -12,9 +13,11 @@ import { ReposView } from "./ReposView";
 function createTestClient(
   inspectByPath: Record<string, WorkingTreeInspection>,
   diffByFile: Record<string, string>,
+  commitsByHash: Record<string, CommitDetails> = {},
 ): {
   client: CockpitClient;
   fetchFileDiff: ReturnType<typeof vi.fn>;
+  fetchCommitDetails: ReturnType<typeof vi.fn>;
 } {
   const fetchGitInspect = vi.fn().mockImplementation(async (targetPath: string) => {
     return (
@@ -37,6 +40,26 @@ function createTestClient(
     diff: diffByFile[file] ?? "",
     truncated: false,
   }));
+  const fetchCommitDetails = vi
+    .fn()
+    .mockImplementation(async (repoPath: string, commitHash: string, file?: string) => {
+      const key = file ? `${commitHash}:${file}` : commitHash;
+      return (
+        commitsByHash[key] ??
+        commitsByHash[commitHash] ?? {
+          path: repoPath,
+          hash: commitHash,
+          shortHash: commitHash.slice(0, 7),
+          subject: "Sample commit",
+          author: "Xavier",
+          relativeTime: "1 hour ago",
+          parents: [],
+          files: [],
+          diff: "",
+          diffTruncated: false,
+        }
+      );
+    });
 
   const client: CockpitClient = {
     fetchSnapshot: vi.fn(),
@@ -47,6 +70,7 @@ function createTestClient(
     fetchFilePreview: vi.fn(),
     fetchGitInspect,
     fetchFileDiff,
+    fetchCommitDetails,
     fetchPRDetails: vi.fn(),
     openInEditor: vi.fn(),
     openInTerminal: vi.fn(),
@@ -65,7 +89,7 @@ function createTestClient(
     pickWorkspaceFolder: vi.fn(),
   };
 
-  return { client, fetchFileDiff };
+  return { client, fetchFileDiff, fetchCommitDetails };
 }
 
 describe("ReposView", () => {
@@ -247,5 +271,146 @@ describe("ReposView", () => {
     await user.click(screen.getByRole("option", { name: /gen3-engine/i }));
     expect(await screen.findByText(/<testsuite tests=/i)).toBeVisible();
     expect(fetchFileDiff).toHaveBeenCalledWith("D:/Games/fire_red_project", "testResults.xml");
+  });
+
+  it("navigates recent commits, inspects merge diffs, filters commit files, and returns to working tree", async () => {
+    const user = userEvent.setup();
+    const repos: readonly RepoStatus[] = [
+      {
+        name: "gen3-engine",
+        rawPath: "D:/Games/fire_red_project",
+        path: "D:/Games/fire_red_project",
+        remote: "https://github.com/xpelch/gen3-engine.git",
+        scope: "Native FireRed engine",
+        missing: false,
+        branch: "merge-train",
+        ahead: 0,
+        behind: 0,
+        dirtyCount: 0,
+        mergedRemoteBranches: [],
+        openPrs: 0,
+        worktrees: [],
+      },
+    ];
+    const hash1 = "31d640f9c1234567890abcdef1234567890abcd";
+    const hash2 = "74f6a0b041234567890abcdef1234567890abcd";
+
+    const { client, fetchCommitDetails } = createTestClient(
+      {
+        "D:/Games/fire_red_project": {
+          path: "D:/Games/fire_red_project",
+          branch: "merge-train",
+          ahead: 0,
+          behind: 0,
+          files: [],
+          commits: [
+            {
+              hash: hash1,
+              shortHash: "31d640f9c",
+              subject: "Merge branch 'claude/qol-entrant-cure' into merge-train",
+              author: "Claude",
+              relativeTime: "24 hours ago",
+            },
+            {
+              hash: hash2,
+              shortHash: "74f6a0b04",
+              subject: "test(session): repin real-session digests",
+              author: "Claude",
+              relativeTime: "2 days ago",
+            },
+          ],
+          diffStat: "",
+          diff: "",
+          diffTruncated: false,
+        },
+      },
+      {},
+      {
+        [hash1]: {
+          path: "D:/Games/fire_red_project",
+          hash: hash1,
+          shortHash: "31d640f9c",
+          subject: "Merge branch 'claude/qol-entrant-cure' into merge-train",
+          author: "Claude",
+          relativeTime: "24 hours ago",
+          parents: ["11111111", "22222222"],
+          files: [
+            { path: "src/battle.c", kind: "modified", additions: 14, deletions: 3, binary: false },
+            { path: "tests/cure_test.cpp", kind: "added", additions: 42, deletions: 0, binary: false },
+          ],
+          diff: "diff --git a/src/battle.c b/src/battle.c\n+entrant_cure();\n",
+          diffTruncated: false,
+        },
+        [`${hash1}:tests/cure_test.cpp`]: {
+          path: "D:/Games/fire_red_project",
+          hash: hash1,
+          shortHash: "31d640f9c",
+          subject: "Merge branch 'claude/qol-entrant-cure' into merge-train",
+          author: "Claude",
+          relativeTime: "24 hours ago",
+          parents: ["11111111", "22222222"],
+          files: [
+            { path: "src/battle.c", kind: "modified", additions: 14, deletions: 3, binary: false },
+            { path: "tests/cure_test.cpp", kind: "added", additions: 42, deletions: 0, binary: false },
+          ],
+          diff: "diff --git a/tests/cure_test.cpp b/tests/cure_test.cpp\n+EXPECT_TRUE(cured);\n",
+          diffTruncated: false,
+        },
+        [hash2]: {
+          path: "D:/Games/fire_red_project",
+          hash: hash2,
+          shortHash: "74f6a0b04",
+          subject: "test(session): repin real-session digests",
+          author: "Claude",
+          relativeTime: "2 days ago",
+          parents: ["00000000"],
+          files: [
+            { path: "tests/digest.json", kind: "modified", additions: 2, deletions: 2, binary: false },
+          ],
+          diff: "diff --git a/tests/digest.json b/tests/digest.json\n+\"digest\": \"v2\"\n",
+          diffTruncated: false,
+        },
+      },
+    );
+
+    const { container } = render(
+      <ReposView
+        repos={repos}
+        radar={null}
+        client={client}
+        fetchingRepo={null}
+        onOpenEditor={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onGitFetch={vi.fn()}
+        onRemoveWorktree={vi.fn()}
+      />,
+    );
+
+    const commitBtn = await screen.findByRole("button", {
+      name: /31d640f9c.*Merge branch 'claude\/qol-entrant-cure'/i,
+    });
+    await user.click(commitBtn);
+
+    expect(fetchCommitDetails).toHaveBeenCalledWith("D:/Games/fire_red_project", hash1);
+    expect(await screen.findByText("Merge commit")).toBeVisible();
+    expect(screen.getByText("Commit 1 / 2")).toBeVisible();
+    expect(container.querySelector(".diff-line-add")).toHaveTextContent("+entrant_cure();");
+
+    await user.click(screen.getByRole("button", { name: /cure_test\.cpp/i }));
+    expect(fetchCommitDetails).toHaveBeenCalledWith(
+      "D:/Games/fire_red_project",
+      hash1,
+      "tests/cure_test.cpp",
+    );
+    expect(await screen.findByText(/EXPECT_TRUE/)).toBeVisible();
+    expect(container.querySelector(".diff-line-add")).toHaveTextContent("+EXPECT_TRUE(cured);");
+
+    await user.click(screen.getByRole("button", { name: "Older →" }));
+    expect(fetchCommitDetails).toHaveBeenCalledWith("D:/Games/fire_red_project", hash2);
+    expect(await screen.findByText("Commit 2 / 2")).toBeVisible();
+    expect(container.querySelector(".diff-line-add")).toHaveTextContent('+"digest": "v2"');
+
+    await user.click(screen.getByRole("button", { name: "← Working tree" }));
+    expect(screen.getByText(/No diff lines to display for this working tree/i)).toBeVisible();
   });
 });

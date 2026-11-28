@@ -97,3 +97,69 @@ func TestInspectWorkingTreeAndUntrackedFileDiff(t *testing.T) {
 		t.Fatalf("expected traversal path to be rejected")
 	}
 }
+
+func TestParseCommitFilesAndInspectCommit(t *testing.T) {
+	nameStatus := strings.Join([]string{
+		"M\tsrc/main.go",
+		"A\tsrc/new.go",
+		"R100\tsrc/old_name.go\tsrc/renamed.go",
+		"D\tsrc/removed.go",
+		"M\tassets/logo.png",
+	}, "\n")
+	numstat := strings.Join([]string{
+		"12\t3\tsrc/main.go",
+		"25\t0\tsrc/new.go",
+		"4\t2\tsrc/{old_name.go => renamed.go}",
+		"0\t18\tsrc/removed.go",
+		"-\t-\tassets/logo.png",
+	}, "\n")
+
+	parsed := ParseCommitFiles(nameStatus, numstat)
+	if len(parsed) != 5 {
+		t.Fatalf("len(ParseCommitFiles) = %d, want 5 (%+v)", len(parsed), parsed)
+	}
+	if parsed[0].Path != "src/main.go" || parsed[0].Additions != 12 || parsed[0].Deletions != 3 {
+		t.Fatalf("unexpected modified file stats: %+v", parsed[0])
+	}
+	if parsed[2].Path != "src/renamed.go" || parsed[2].Kind != "renamed" || parsed[2].Additions != 4 {
+		t.Fatalf("unexpected renamed file stats: %+v", parsed[2])
+	}
+	if !parsed[4].Binary || parsed[4].Path != "assets/logo.png" {
+		t.Fatalf("expected binary flag on logo.png: %+v", parsed[4])
+	}
+
+	repoDir := t.TempDir()
+	mergeHash := "31d640f9c1234567890abcdef1234567890abcd"
+	inspector := NewInspector(&diffStubRunner{
+		responses: map[string]string{
+			"show -s --format=%H\x1f%h\x1f%an\x1f%ar\x1f%P\x1f%s\x1f%b " + mergeHash:   mergeHash + "\x1f31d640f9c\x1fClaude\x1f2 hours ago\x1faaaa1111 bbbb2222\x1fMerge entrant cure\x1fDetailed body",
+			"show -m --first-parent --format= --name-status " + mergeHash:              "M\tsrc/cure.c\n",
+			"show -m --first-parent --format= --numstat " + mergeHash:                  "15\t2\tsrc/cure.c\n",
+			"show -m --first-parent --format= --patch " + mergeHash:                    "diff --git a/src/cure.c b/src/cure.c\n+cure_fix();\n",
+			"show -m --first-parent --format= --patch " + mergeHash + " -- src/cure.c": "diff --git a/src/cure.c b/src/cure.c\n+cure_fix();\n",
+		},
+	})
+
+	details, err := inspector.InspectCommit(context.Background(), repoDir, mergeHash, "")
+	if err != nil {
+		t.Fatalf("InspectCommit: %v", err)
+	}
+	if details.ShortHash != "31d640f9c" || len(details.Parents) != 2 || details.Body != "Detailed body" {
+		t.Fatalf("unexpected commit details: %+v", details)
+	}
+	if len(details.Files) != 1 || details.Files[0].Additions != 15 || !strings.Contains(details.Diff, "+cure_fix();") {
+		t.Fatalf("unexpected merge files/diff: %+v", details)
+	}
+
+	singleFileDetails, err := inspector.InspectCommit(context.Background(), repoDir, mergeHash, "src/cure.c")
+	if err != nil || !strings.Contains(singleFileDetails.Diff, "+cure_fix();") {
+		t.Fatalf("single-file InspectCommit failed: %v (%+v)", err, singleFileDetails)
+	}
+
+	if _, err := inspector.InspectCommit(context.Background(), repoDir, "--exec=bad", ""); err == nil {
+		t.Fatalf("expected invalid commit hash to be rejected")
+	}
+	if _, err := inspector.InspectCommit(context.Background(), repoDir, mergeHash, "../escape.txt"); err == nil {
+		t.Fatalf("expected traversal file path to be rejected")
+	}
+}

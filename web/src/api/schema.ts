@@ -5,6 +5,8 @@ import type {
   AutoCompactResult,
   ChangedFile,
   CheckConclusion,
+  CommitDetails,
+  CommitFileChange,
   CommitSummary,
   CompactSessionResult,
   DailyTelemetry,
@@ -677,6 +679,39 @@ export function parseFileDiffPreview(raw: unknown): FileDiffPreview {
     file: readString(raw, "file"),
     diff: readString(raw, "diff"),
     truncated: readOptionalBoolean(raw, "truncated", false),
+  };
+}
+
+function parseCommitFileChange(value: unknown): CommitFileChange {
+  if (!isRecord(value)) {
+    throw new Error("Expected commit file change object");
+  }
+  return {
+    path: readString(value, "path"),
+    kind: readString(value, "kind"),
+    additions: readOptionalNumber(value, "additions") ?? 0,
+    deletions: readOptionalNumber(value, "deletions") ?? 0,
+    binary: readOptionalBoolean(value, "binary", false),
+  };
+}
+
+export function parseCommitDetails(raw: unknown): CommitDetails {
+  if (!isRecord(raw)) {
+    throw new Error("Commit details payload must be an object");
+  }
+  const filesRaw = raw["files"];
+  return {
+    path: readString(raw, "path"),
+    hash: readString(raw, "hash"),
+    shortHash: readString(raw, "shortHash"),
+    subject: readString(raw, "subject"),
+    body: readOptionalString(raw, "body"),
+    author: readString(raw, "author"),
+    relativeTime: readString(raw, "relativeTime"),
+    parents: readStringArray(raw, "parents"),
+    files: Array.isArray(filesRaw) ? filesRaw.map(parseCommitFileChange) : [],
+    diff: readString(raw, "diff"),
+    diffTruncated: readOptionalBoolean(raw, "diffTruncated", false),
   };
 }
 

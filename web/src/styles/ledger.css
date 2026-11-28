@@ -1269,6 +1269,141 @@ a {
   line-height: 1.35;
 }
 
+.commit-row-btn {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.commit-row-btn:hover {
+  border-color: var(--accent);
+  background-color: var(--row-hover);
+}
+
+.commit-row-active,
+.commit-row-active:hover {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+}
+
+.commit-inspector-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.commit-inspector-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background-color: var(--card-bg);
+}
+
+.commit-inspector-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.commit-inspector-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.commit-inspector-stepper .btn,
+.commit-inspector-nav .btn {
+  padding: 4px 10px;
+  min-height: 28px;
+  font-size: 0.76rem;
+}
+
+.commit-inspector-subject {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.commit-body {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background-color: var(--sheet-subtle);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.commit-files-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--rule);
+}
+
+.commit-file-pill {
+  padding: 4px 8px;
+  min-height: 28px;
+  font-size: 0.74rem;
+  max-width: 100%;
+}
+
+.commit-file-pill-active {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.commit-file-name {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.commit-stat-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+}
+
+.commit-stat-add {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.commit-stat-del {
+  color: var(--hold);
+  font-weight: 600;
+}
+
+.commit-stat-muted {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
 .diff-viewer {
   border: 1px solid var(--rule);
   border-radius: 8px;

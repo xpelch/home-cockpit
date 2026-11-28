@@ -1,6 +1,7 @@
 import type {
   AutoCompactInput,
   AutoCompactResult,
+  CommitDetails,
   CompactSessionInput,
   CompactSessionResult,
   DecisionGroup,
@@ -27,6 +28,7 @@ import type {
 } from "../domain/types";
 import {
   parseAutoCompactResult,
+  parseCommitDetails,
   parseCompactSessionResult,
   parseDecisionGroup,
   parseFileDiffPreview,
@@ -58,6 +60,7 @@ export interface CockpitClient {
   fetchFilePreview(relativePath: string): Promise<FilePreview>;
   fetchGitInspect(targetPath: string, baseBranch?: string): Promise<WorkingTreeInspection>;
   fetchFileDiff(targetPath: string, file: string): Promise<FileDiffPreview>;
+  fetchCommitDetails(targetPath: string, commitHash: string, file?: string): Promise<CommitDetails>;
   fetchPRDetails(repoName: string, prNumber: number): Promise<PRDetails>;
   openInEditor(targetPath: string): Promise<void>;
   openInTerminal(input: OpenTerminalInput): Promise<void>;
@@ -202,6 +205,23 @@ export function createCockpitClient(): CockpitClient {
       }
       const payload: unknown = await response.json();
       return parseFileDiffPreview(payload);
+    },
+
+    async fetchCommitDetails(
+      targetPath: string,
+      commitHash: string,
+      file?: string,
+    ): Promise<CommitDetails> {
+      const params = new URLSearchParams({ path: targetPath, commit: commitHash });
+      if (file && file.trim() !== "") {
+        params.set("file", file);
+      }
+      const response = await fetch(`/api/git/inspect?${params.toString()}`);
+      if (!response.ok) {
+        throw new Error(await readErrorMessage(response));
+      }
+      const payload: unknown = await response.json();
+      return parseCommitDetails(payload);
     },
 
     async fetchPRDetails(repoName: string, prNumber: number): Promise<PRDetails> {

@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -15,7 +17,10 @@ const (
 	inspectTimeout    = 10 * time.Second
 	maxDiffBytes      = 256 * 1024
 	maxUntrackedBytes = 128 * 1024
+	defaultCommitLog  = 20
 )
+
+var commitHashPattern = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 
 // ChangedFile represents a modified, staged, or untracked file from git status.
 type ChangedFile struct {
@@ -34,6 +39,30 @@ type CommitSummary struct {
 	Subject      string `json:"subject"`
 	Author       string `json:"author"`
 	RelativeTime string `json:"relativeTime"`
+}
+
+// CommitFileChange summarizes a single file touched by a commit.
+type CommitFileChange struct {
+	Path      string `json:"path"`
+	Kind      string `json:"kind"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	Binary    bool   `json:"binary"`
+}
+
+// CommitDetails holds full metadata, changed files, and unified diff for a specific commit.
+type CommitDetails struct {
+	Path          string             `json:"path"`
+	Hash          string             `json:"hash"`
+	ShortHash     string             `json:"shortHash"`
+	Subject       string             `json:"subject"`
+	Body          string             `json:"body,omitempty"`
+	Author        string             `json:"author"`
+	RelativeTime  string             `json:"relativeTime"`
+	Parents       []string           `json:"parents"`
+	Files         []CommitFileChange `json:"files"`
+	Diff          string             `json:"diff"`
+	DiffTruncated bool               `json:"diffTruncated"`
 }
 
 // WorkingTreeInspection holds live status, diff, and commit history for a repo or worktree.
@@ -194,7 +223,7 @@ func (inspector *Inspector) readCommits(
 		}
 	}
 
-	rawRecent, err := inspector.runner.Run(ctx, targetDir, "git", "log", logFormat, "-n", "10", "HEAD")
+	rawRecent, err := inspector.runner.Run(ctx, targetDir, "git", "log", logFormat, "-n", strconv.Itoa(defaultCommitLog), "HEAD")
 	if err != nil {
 		return []CommitSummary{}
 	}
@@ -223,19 +252,27 @@ func (inspector *Inspector) readWorkingDiff(ctx context.Context, targetDir strin
 	return truncateUTF8(string(rawDiff), maxDiffBytes)
 }
 
+func cleanRelativeGitPath(relativeFile string) (string, error) {
+	trimmed := strings.TrimSpace(relativeFile)
+	if trimmed == "" || filepath.IsAbs(filepath.FromSlash(trimmed)) {
+		return "", fmt.Errorf("invalid relative file path")
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(filepath.FromSlash(trimmed)))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("file path escapes target repository")
+	}
+	return cleaned, nil
+}
+
 // InspectFileDiff returns the unified diff for relativeFile, or synthesizes an added-file preview for untracked files.
 func (inspector *Inspector) InspectFileDiff(
 	ctx context.Context,
 	targetDir string,
 	relativeFile string,
 ) (string, bool, error) {
-	trimmed := strings.TrimSpace(relativeFile)
-	if trimmed == "" || filepath.IsAbs(filepath.FromSlash(trimmed)) {
-		return "", false, fmt.Errorf("invalid relative file path")
-	}
-	cleaned := filepath.ToSlash(filepath.Clean(filepath.FromSlash(trimmed)))
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", false, fmt.Errorf("file path escapes target repository")
+	cleaned, err := cleanRelativeGitPath(relativeFile)
+	if err != nil {
+		return "", false, err
 	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, inspectTimeout)
@@ -251,6 +288,230 @@ func (inspector *Inspector) InspectFileDiff(
 	}
 
 	return readUntrackedFileDiff(targetDir, cleaned)
+}
+
+func resolveNumstatPath(rawPath string) string {
+	trimmed := strings.Trim(strings.TrimSpace(rawPath), `"`)
+	if !strings.Contains(trimmed, " => ") {
+		return filepath.ToSlash(trimmed)
+	}
+	openBrace := strings.Index(trimmed, "{")
+	closeBrace := strings.Index(trimmed, "}")
+	if openBrace >= 0 && closeBrace > openBrace {
+		inner := trimmed[openBrace+1 : closeBrace]
+		if _, newPart, ok := strings.Cut(inner, " => "); ok {
+			replaced := trimmed[:openBrace] + newPart + trimmed[closeBrace+1:]
+			replaced = strings.ReplaceAll(replaced, "//", "/")
+			return filepath.ToSlash(replaced)
+		}
+	}
+	if _, newPath, ok := strings.Cut(trimmed, " => "); ok {
+		return filepath.ToSlash(strings.TrimSpace(newPath))
+	}
+	return filepath.ToSlash(trimmed)
+}
+
+func classifyNameStatusCode(statusCode string) string {
+	if statusCode == "" {
+		return "modified"
+	}
+	switch statusCode[0] {
+	case 'A':
+		return "added"
+	case 'D':
+		return "deleted"
+	case 'R':
+		return "renamed"
+	case 'C':
+		return "added"
+	default:
+		return "modified"
+	}
+}
+
+// ParseCommitFiles merges `git show --name-status` and `git show --numstat` outputs into file summaries.
+func ParseCommitFiles(nameStatusOutput string, numstatOutput string) []CommitFileChange {
+	statsByPath := make(map[string]struct {
+		additions int
+		deletions int
+		binary    bool
+	})
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(numstatOutput, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimRight(rawLine, "\r")
+		if trimmed == "" {
+			continue
+		}
+		fields := strings.SplitN(trimmed, "\t", 3)
+		if len(fields) < 3 {
+			continue
+		}
+		filePath := resolveNumstatPath(fields[2])
+		if filePath == "" {
+			continue
+		}
+		if fields[0] == "-" || fields[1] == "-" {
+			statsByPath[filePath] = struct {
+				additions int
+				deletions int
+				binary    bool
+			}{binary: true}
+			continue
+		}
+		adds, _ := strconv.Atoi(strings.TrimSpace(fields[0]))
+		dels, _ := strconv.Atoi(strings.TrimSpace(fields[1]))
+		statsByPath[filePath] = struct {
+			additions int
+			deletions int
+			binary    bool
+		}{additions: adds, deletions: dels}
+	}
+
+	files := make([]CommitFileChange, 0)
+	seenPaths := make(map[string]bool)
+	for _, rawLine := range strings.Split(strings.ReplaceAll(nameStatusOutput, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimRight(rawLine, "\r")
+		if trimmed == "" {
+			continue
+		}
+		fields := strings.Split(trimmed, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		statusCode := strings.TrimSpace(fields[0])
+		rawFilePath := fields[1]
+		if (strings.HasPrefix(statusCode, "R") || strings.HasPrefix(statusCode, "C")) && len(fields) >= 3 {
+			rawFilePath = fields[2]
+		}
+		filePath := filepath.ToSlash(strings.Trim(strings.TrimSpace(rawFilePath), `"`))
+		if filePath == "" || seenPaths[filePath] {
+			continue
+		}
+		seenPaths[filePath] = true
+		stat := statsByPath[filePath]
+		files = append(files, CommitFileChange{
+			Path:      filePath,
+			Kind:      classifyNameStatusCode(statusCode),
+			Additions: stat.additions,
+			Deletions: stat.deletions,
+			Binary:    stat.binary,
+		})
+	}
+
+	if len(files) == 0 && len(statsByPath) > 0 {
+		for filePath, stat := range statsByPath {
+			files = append(files, CommitFileChange{
+				Path:      filePath,
+				Kind:      "modified",
+				Additions: stat.additions,
+				Deletions: stat.deletions,
+				Binary:    stat.binary,
+			})
+		}
+	}
+
+	return files
+}
+
+// InspectCommit returns commit metadata, touched files, and unified diff (against parent 1 for merges).
+func (inspector *Inspector) InspectCommit(
+	ctx context.Context,
+	targetDir string,
+	commitHash string,
+	relativeFile string,
+) (CommitDetails, error) {
+	trimmedHash := strings.TrimSpace(commitHash)
+	if !commitHashPattern.MatchString(trimmedHash) {
+		return CommitDetails{}, fmt.Errorf("invalid commit hash %q", commitHash)
+	}
+
+	info, err := os.Stat(targetDir)
+	if err != nil || !info.IsDir() {
+		return CommitDetails{}, fmt.Errorf("target directory unavailable: %s", targetDir)
+	}
+
+	var cleanedFile string
+	if strings.TrimSpace(relativeFile) != "" {
+		cleanedFile, err = cleanRelativeGitPath(relativeFile)
+		if err != nil {
+			return CommitDetails{}, err
+		}
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, inspectTimeout)
+	defer cancel()
+
+	rawMeta, err := inspector.runner.Run(
+		cmdCtx,
+		targetDir,
+		"git",
+		"show",
+		"-s",
+		"--format=%H\x1f%h\x1f%an\x1f%ar\x1f%P\x1f%s\x1f%b",
+		trimmedHash,
+	)
+	if err != nil {
+		return CommitDetails{}, fmt.Errorf("git show %s in %s: %w (%s)", trimmedHash, targetDir, err, strings.TrimSpace(string(rawMeta)))
+	}
+
+	fields := strings.SplitN(strings.TrimRight(string(rawMeta), "\r\n"), "\x1f", 7)
+	if len(fields) < 6 {
+		return CommitDetails{}, fmt.Errorf("unexpected git show metadata for %s", trimmedHash)
+	}
+
+	body := ""
+	if len(fields) == 7 {
+		body = strings.TrimSpace(fields[6])
+	}
+	parents := make([]string, 0)
+	for _, parent := range strings.Fields(fields[4]) {
+		parents = append(parents, parent)
+	}
+
+	rawNameStatus, _ := inspector.runner.Run(
+		cmdCtx,
+		targetDir,
+		"git",
+		"show",
+		"-m",
+		"--first-parent",
+		"--format=",
+		"--name-status",
+		trimmedHash,
+	)
+	rawNumstat, _ := inspector.runner.Run(
+		cmdCtx,
+		targetDir,
+		"git",
+		"show",
+		"-m",
+		"--first-parent",
+		"--format=",
+		"--numstat",
+		trimmedHash,
+	)
+	files := ParseCommitFiles(string(rawNameStatus), string(rawNumstat))
+
+	patchArgs := []string{"show", "-m", "--first-parent", "--format=", "--patch", trimmedHash}
+	if cleanedFile != "" {
+		patchArgs = append(patchArgs, "--", cleanedFile)
+	}
+	rawDiff, _ := inspector.runner.Run(cmdCtx, targetDir, "git", patchArgs...)
+	diffText, truncated := truncateUTF8(string(rawDiff), maxDiffBytes)
+
+	return CommitDetails{
+		Path:          targetDir,
+		Hash:          fields[0],
+		ShortHash:     fields[1],
+		Subject:       fields[5],
+		Body:          body,
+		Author:        fields[2],
+		RelativeTime:  fields[3],
+		Parents:       parents,
+		Files:         files,
+		Diff:          diffText,
+		DiffTruncated: truncated,
+	}, nil
 }
 
 func readUntrackedFileDiff(targetDir string, cleanRelPath string) (string, bool, error) {

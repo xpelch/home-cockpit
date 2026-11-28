@@ -118,6 +118,14 @@ func (runner *stubRunner) Run(_ context.Context, _ string, name string, args ...
 			return []byte(" dirty.txt | 2 +-\n"), nil
 		case strings.HasPrefix(joined, "diff "):
 			return []byte("diff --git a/dirty.txt b/dirty.txt\n+changed content\n"), nil
+		case strings.HasPrefix(joined, "show -s"):
+			return []byte("aaaa1111bbbb\x1faaaa111\x1fXavier\x1f10 minutes ago\x1f00001111 22223333\x1fMerge branch fix/demo\x1fFull commit notes"), nil
+		case strings.HasPrefix(joined, "show -m --first-parent --format= --name-status"):
+			return []byte("M\tdirty.txt\n"), nil
+		case strings.HasPrefix(joined, "show -m --first-parent --format= --numstat"):
+			return []byte("3\t1\tdirty.txt\n"), nil
+		case strings.HasPrefix(joined, "show -m --first-parent --format= --patch"):
+			return []byte("diff --git a/dirty.txt b/dirty.txt\n+commit change\n"), nil
 		}
 	}
 	return []byte(""), nil
@@ -1014,5 +1022,30 @@ func TestServer_SaveNote(t *testing.T) {
 	}
 	if !strings.Contains(string(written), "# Daily Digest") {
 		t.Fatalf("unexpected saved note contents: %s", string(written))
+	}
+}
+
+func TestServer_GitInspectCommit(t *testing.T) {
+	srv, _, homeRoot, _ := newTestServer(t)
+	demoDir := filepath.Join(filepath.Dir(homeRoot), "demo")
+
+	badRec := httptest.NewRecorder()
+	srv.ServeHTTP(badRec, httptest.NewRequest(http.MethodGet, "/api/git/inspect?path="+filepath.ToSlash(demoDir)+"&commit=bad-ref", nil))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid commit hash, got %d", badRec.Code)
+	}
+
+	okRec := httptest.NewRecorder()
+	srv.ServeHTTP(okRec, httptest.NewRequest(http.MethodGet, "/api/git/inspect?path="+filepath.ToSlash(demoDir)+"&commit=aaaa1111", nil))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on commit inspect, got %d (%s)", okRec.Code, okRec.Body.String())
+	}
+
+	var details gitinfo.CommitDetails
+	if err := json.Unmarshal(okRec.Body.Bytes(), &details); err != nil {
+		t.Fatalf("decode CommitDetails: %v", err)
+	}
+	if details.ShortHash != "aaaa111" || len(details.Parents) != 2 || len(details.Files) != 1 || !strings.Contains(details.Diff, "+commit change") {
+		t.Fatalf("unexpected commit details payload: %+v", details)
 	}
 }

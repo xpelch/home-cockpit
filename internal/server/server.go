@@ -1014,6 +1014,17 @@ func (srv *Server) handleGitInspect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fileParam := strings.TrimSpace(r.URL.Query().Get("file"))
+	commitParam := strings.TrimSpace(r.URL.Query().Get("commit"))
+	if commitParam != "" {
+		commitDetails, err := srv.inspector.InspectCommit(r.Context(), resolved, commitParam, fileParam)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, commitDetails)
+		return
+	}
+
 	if fileParam != "" {
 		diffText, truncated, err := srv.inspector.InspectFileDiff(r.Context(), resolved, fileParam)
 		if err != nil {

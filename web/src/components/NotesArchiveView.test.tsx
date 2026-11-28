@@ -22,6 +22,7 @@ function createTestClient(): CockpitClient {
     }),
     fetchGitInspect: unexpectedCall,
     fetchFileDiff: unexpectedCall,
+    fetchCommitDetails: unexpectedCall,
     fetchPRDetails: unexpectedCall,
     openInEditor: vi.fn(),
     openInTerminal: vi.fn(),

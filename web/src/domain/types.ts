@@ -501,6 +501,28 @@ export interface CommitSummary {
   readonly relativeTime: string;
 }
 
+export interface CommitFileChange {
+  readonly path: string;
+  readonly kind: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly binary: boolean;
+}
+
+export interface CommitDetails {
+  readonly path: string;
+  readonly hash: string;
+  readonly shortHash: string;
+  readonly subject: string;
+  readonly body?: string;
+  readonly author: string;
+  readonly relativeTime: string;
+  readonly parents: readonly string[];
+  readonly files: readonly CommitFileChange[];
+  readonly diff: string;
+  readonly diffTruncated: boolean;
+}
+
 export interface WorkingTreeInspection {
   readonly path: string;
   readonly branch: string;

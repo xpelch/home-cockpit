@@ -22,6 +22,7 @@ function createStubClient(): CockpitClient {
     }),
     fetchGitInspect: unexpectedCall,
     fetchFileDiff: unexpectedCall,
+    fetchCommitDetails: unexpectedCall,
     fetchPRDetails: unexpectedCall,
     openInEditor: async () => undefined,
     openInTerminal: async () => undefined,
