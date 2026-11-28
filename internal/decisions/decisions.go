@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/xpelch/home-cockpit/internal/actions"
 	"github.com/xpelch/home-cockpit/internal/scanner"
@@ -23,6 +24,9 @@ const (
 
 	sidecarMarkerPrefix = "<!-- cockpit-decisions-json:"
 	sidecarMarkerSuffix = "-->"
+
+	decisionTitleLimit  = 110
+	decisionDetailLimit = 2000
 )
 
 // DecisionItem represents a single decision point extracted from a handoff or ticket EXPLAIN.
@@ -263,7 +267,7 @@ func parseHandoffDecisionItems(markdown string) []DecisionItem {
 	flushCurrent := func() {
 		if currentIdx >= 0 && currentIdx < len(items) {
 			joined := strings.TrimSpace(strings.Join(detailLines, " "))
-			items[currentIdx].Detail = truncate(joined, 220)
+			items[currentIdx].Detail = truncate(joined, decisionDetailLimit)
 			items[currentIdx].Options = detectOptions(items[currentIdx].Title + " " + joined)
 		}
 		detailLines = nil
@@ -304,17 +308,14 @@ func parseHandoffDecisionItems(markdown string) []DecisionItem {
 
 		if itemText != "" {
 			flushCurrent()
-			title := splitTitleSentence(stripBold(itemText))
+			title, rest := splitDecisionTitleAndRest(stripBold(itemText))
 			items = append(items, DecisionItem{
 				Index: len(items) + 1,
 				Title: title,
 			})
 			currentIdx = len(items) - 1
-			if len(stripBold(itemText)) > len(title) {
-				rest := strings.TrimSpace(stripBold(itemText)[len(title):])
-				if rest != "" {
-					detailLines = append(detailLines, rest)
-				}
+			if rest != "" {
+				detailLines = append(detailLines, rest)
 			}
 		} else if currentIdx >= 0 {
 			detailLines = append(detailLines, stripBold(trimmed))
@@ -364,11 +365,13 @@ func parseExplainDecisionItems(markdown string) []DecisionItem {
 		if strings.HasPrefix(lowerItem, "levées") || strings.Contains(lowerItem, "aucun blocage") {
 			continue
 		}
-		cleaned := truncate(stripBold(itemText), 160)
+		title, rest := splitDecisionTitleAndRest(stripBold(itemText))
+		detail := truncate(rest, decisionDetailLimit)
 		items = append(items, DecisionItem{
 			Index:   len(items) + 1,
-			Title:   cleaned,
-			Options: detectOptions(cleaned),
+			Title:   title,
+			Detail:  detail,
+			Options: detectOptions(title + " " + detail),
 		})
 	}
 
@@ -501,16 +504,43 @@ func stripBold(text string) string {
 	return strings.ReplaceAll(text, "**", "")
 }
 
-func splitTitleSentence(text string) string {
-	if idx := strings.Index(text, ". "); idx > 0 && idx < 90 {
-		return strings.TrimSpace(text[:idx+1])
+func splitDecisionTitleAndRest(text string) (string, string) {
+	trimmed := strings.TrimSpace(text)
+	if idx := strings.Index(trimmed, ". "); idx > 0 && utf8.RuneCountInString(trimmed[:idx+1]) <= decisionTitleLimit {
+		return strings.TrimSpace(trimmed[:idx+1]), strings.TrimSpace(trimmed[idx+2:])
 	}
-	return truncate(text, 100)
+
+	runes := []rune(trimmed)
+	if len(runes) <= decisionTitleLimit {
+		return trimmed, ""
+	}
+
+	cut := decisionTitleLimit
+	minWordBoundary := decisionTitleLimit / 2
+	for i := decisionTitleLimit; i >= minWordBoundary; i-- {
+		if runes[i] == ' ' {
+			cut = i
+			break
+		}
+	}
+	return strings.TrimSpace(string(runes[:cut])), strings.TrimSpace(string(runes[cut:]))
 }
 
 func truncate(text string, limit int) string {
-	if len(text) <= limit {
+	if limit <= 3 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
 		return text
 	}
-	return strings.TrimSpace(text[:limit-3]) + "..."
+	cut := limit - 3
+	minWordBoundary := cut - (cut * 30 / 100)
+	for i := cut; i >= minWordBoundary; i-- {
+		if runes[i] == ' ' {
+			cut = i
+			break
+		}
+	}
+	return strings.TrimSpace(string(runes[:cut])) + "..."
 }

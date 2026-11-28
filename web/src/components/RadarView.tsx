@@ -1318,6 +1318,8 @@ export function RadarView({
           tickets={tickets}
           repos={repos}
           compactingSessionId={compactingSessionId}
+          steeringSessionId={steeringSessionId}
+          steerPermissionMode={steerPermissionMode}
           selectedIds={selectedFleetIds}
           onToggleSelectSession={toggleFleetSelect}
           onSelectSession={(sessionId) => {
@@ -1327,6 +1329,7 @@ export function RadarView({
           onOpenTicket={onOpenTicket}
           onOpenTerminal={onOpenTerminal}
           onCompactSession={onCompactSession}
+          onSteerSession={onSteerSession}
         />
       </section>
     );

@@ -161,4 +161,48 @@ describe("FleetBoardView", () => {
     expect(screen.getByText("Done · Merged PR #282 into main")).toBeVisible();
     expect(screen.getByText("Steer failed · permission denied")).toBeVisible();
   });
+
+  it("supports inline quick-steer on CLI cards, excludes app cards, and compacts empty columns", async () => {
+    const user = userEvent.setup();
+    const onSteerSession = vi.fn();
+    const cliSession = buildSession({
+      sessionId: "s-wait",
+      title: "Waiting CLI",
+      activityPhase: "waiting-input",
+    });
+    const appSession = buildSession({
+      sessionId: "s-app",
+      title: "Desktop App",
+      harness: "antigravity",
+      surface: "app",
+      activityPhase: "waiting-input",
+    });
+
+    render(
+      <FleetBoardView
+        sessions={[cliSession, appSession]}
+        steerPermissionMode="bypass"
+        onSelectSession={vi.fn()}
+        onSteerSession={onSteerSession}
+      />,
+    );
+
+    const runningCol = screen.getByRole("region", { name: "Running" });
+    expect(runningCol).toHaveClass("fleet-column-empty");
+    const board = screen.getByRole("region", { name: "Agent fleet board" });
+    expect(board.style.getPropertyValue("--fleet-grid-cols")).toContain("minmax(120px, 0.42fr)");
+
+    const steerButtons = screen.getAllByRole("button", { name: "Steer" });
+    expect(steerButtons).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Steer" }));
+
+    const input = screen.getByRole("textbox", { name: "Quick steer Waiting CLI" });
+    await user.type(input, "Merge PR #282");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(onSteerSession).toHaveBeenCalledWith(cliSession, "Merge PR #282", "bypass");
+    expect(
+      screen.queryByRole("textbox", { name: "Quick steer Waiting CLI" }),
+    ).not.toBeInTheDocument();
+  });
 });

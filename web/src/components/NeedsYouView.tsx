@@ -8,13 +8,18 @@ import type {
   DecisionGroup,
   Handoff,
   OpenTerminalInput,
+  PermissionMode,
   RadarSnapshot,
   RepoStatus,
   SaveDecisionInput,
   Ticket,
 } from "../domain/types";
 import { ActionMenu } from "./ActionMenu";
+import { InlineMarkdown } from "./MarkdownPreview";
 import { Tooltip } from "./Tooltip";
+
+const DECISION_DETAIL_COLLAPSE_LENGTH = 180;
+const INITIAL_ACTIONABLE_AGENTS_LIMIT = 6;
 
 interface NeedsYouViewProps {
   readonly partition: TriagePartition;
@@ -23,6 +28,7 @@ interface NeedsYouViewProps {
   readonly tickets: readonly Ticket[];
   readonly repos?: readonly RepoStatus[];
   readonly selectedTicketKey?: string | null;
+  readonly steeringSessionId?: string | null;
   readonly masterWidth?: number;
   readonly masterResizeHandle?: ReactNode;
   readonly onSelectTicket: (ticket: Ticket) => void;
@@ -35,6 +41,11 @@ interface NeedsYouViewProps {
   readonly onArchiveItem: (kind: "ticket" | "handoff", itemId: string) => void;
   readonly onSaveDecision: (input: SaveDecisionInput) => void;
   readonly onFixFailingCI?: (ticket: Ticket) => void;
+  readonly onSteerSession?: (
+    session: AgentSession,
+    prompt: string,
+    permissionMode?: PermissionMode,
+  ) => Promise<void> | void;
   readonly onGoToSweep: () => void;
   readonly onGoToRadar: () => void;
   readonly onGoToTickets?: () => void;
@@ -101,6 +112,7 @@ export function DecisionGroupCard({
   onArchive,
   onSaveDecision,
 }: DecisionGroupCardProps): ReactNode {
+  const [expandedItems, setExpandedItems] = useState<ReadonlySet<number>>(() => new Set());
   const [noteDrafts, setNoteDrafts] = useState<Record<number, string>>(() => {
     const initial: Record<number, string> = {};
     for (const item of group.items) {
@@ -116,6 +128,18 @@ export function DecisionGroupCard({
     }
     setNoteDrafts(updated);
   }, [group]);
+
+  const toggleItemExpanded = (itemIndex: number): void => {
+    setExpandedItems((previous) => {
+      const next = new Set(previous);
+      if (next.has(itemIndex)) {
+        next.delete(itemIndex);
+      } else {
+        next.add(itemIndex);
+      }
+      return next;
+    });
+  };
 
   return (
     <div className="precedent-field" style={{ marginBottom: "14px" }}>
@@ -189,16 +213,39 @@ export function DecisionGroupCard({
               : ["approve", "defer", "drop"];
           const draftNote = noteDrafts[item.index] ?? item.note;
 
+          const isLongDetail =
+            Boolean(item.detail) && item.detail!.length > DECISION_DETAIL_COLLAPSE_LENGTH;
+          const isExpanded = expandedItems.has(item.index);
+
           return (
             <div key={`${group.sourceId}-${item.index}`} className="decision-card">
               <div>
                 <strong>
-                  {item.index}. {item.title}
+                  {item.index}. <InlineMarkdown text={item.title} />
                 </strong>
                 {item.detail ? (
-                  <p className="ledger-row-note" style={{ margin: "2px 0 0" }}>
-                    {item.detail}
-                  </p>
+                  <div>
+                    <p
+                      className={
+                        isLongDetail && !isExpanded
+                          ? "ledger-row-note decision-detail-clamped"
+                          : "ledger-row-note"
+                      }
+                      style={{ margin: "2px 0 0" }}
+                    >
+                      <InlineMarkdown text={item.detail} />
+                    </p>
+                    {isLongDetail ? (
+                      <button
+                        type="button"
+                        className="decision-expand-btn"
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleItemExpanded(item.index)}
+                      >
+                        {isExpanded ? "Show less" : "Show more"}
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
 
@@ -275,6 +322,7 @@ export function NeedsYouView({
   tickets,
   repos = [],
   selectedTicketKey,
+  steeringSessionId,
   masterWidth,
   masterResizeHandle,
   onSelectTicket,
@@ -287,6 +335,7 @@ export function NeedsYouView({
   onArchiveItem,
   onSaveDecision,
   onFixFailingCI,
+  onSteerSession,
   onGoToSweep,
   onGoToRadar,
   onGoToTickets,
@@ -295,17 +344,44 @@ export function NeedsYouView({
   renderTicketDetail,
 }: NeedsYouViewProps): ReactNode {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [quickSteerId, setQuickSteerId] = useState<string | null>(null);
+  const [quickSteerDraft, setQuickSteerDraft] = useState<string>("");
+  const [showAllActionableAgents, setShowAllActionableAgents] = useState<boolean>(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  const hotSessions = (radar?.sessions ?? []).filter(
-    (session) =>
-      session.belongsToWorkspace &&
-      (session.state === "active" || session.state === "expiring"),
-  );
+  const sessionUrgencyRank = (session: AgentSession): number => {
+    if (session.activityPhase === "waiting-input") return 0;
+    if (session.lastSteer?.status === "running") return 1;
+    if (session.state === "active") return 2;
+    return 3;
+  };
+
+  const actionableSessions = (radar?.sessions ?? [])
+    .filter(
+      (session) =>
+        session.belongsToWorkspace &&
+        (session.activityPhase === "waiting-input" ||
+          session.state === "active" ||
+          session.state === "expiring" ||
+          session.lastSteer?.status === "running"),
+    )
+    .sort((left, right) => {
+      const rankDiff = sessionUrgencyRank(left) - sessionUrgencyRank(right);
+      if (rankDiff !== 0) {
+        return rankDiff;
+      }
+      return right.lastActivityAt.localeCompare(left.lastActivityAt);
+    });
+  const waitingWorkspaceCount = actionableSessions.filter(
+    (session) => session.activityPhase === "waiting-input",
+  ).length;
+  const liveWorkspaceCount = actionableSessions.filter(
+    (session) => session.state === "active" || session.state === "expiring",
+  ).length;
   const workspaceSessionsCount = (radar?.sessions ?? []).filter(
     (session) => session.belongsToWorkspace,
   ).length;
@@ -324,6 +400,7 @@ export function NeedsYouView({
       : null;
 
   const nothingWaiting =
+    waitingWorkspaceCount === 0 &&
     partition.decisionGroups.length === 0 &&
     partition.humanHandoffs.length === 0 &&
     actionTickets.length === 0;
@@ -394,7 +471,9 @@ export function NeedsYouView({
           {ticket.openBlockers.length > 0 ? (
             <ul className="decision-list">
               {ticket.openBlockers.map((blocker, index) => (
-                <li key={`${ticket.key}-blk-${index}`}>{blocker}</li>
+                <li key={`${ticket.key}-blk-${index}`}>
+                  <InlineMarkdown text={blocker} />
+                </li>
               ))}
             </ul>
           ) : ticket.leftSummary ? (
@@ -457,6 +536,7 @@ export function NeedsYouView({
               {partition.needsYouCount}
             </span>
             <span className="situation-hint">
+              {waitingWorkspaceCount > 0 ? `${waitingWorkspaceCount} agents waiting · ` : ""}
               {partition.decisionGroups.length} decisions · {partition.blockerTickets.length} blockers ·{" "}
               {partition.openPrTickets.length} PRs
             </span>
@@ -516,11 +596,26 @@ export function NeedsYouView({
         </div>
       ) : null}
 
-      {hotSessions.length > 0 ? (
+      {actionableSessions.length > 0 ? (
         <div className="live-agents-strip" aria-label="Live workspace sessions">
           <div className="live-agents-strip-header">
-            <strong>{hotSessions.length} live session(s) in this workspace</strong>
+            <strong>
+              {waitingWorkspaceCount > 0
+                ? `${waitingWorkspaceCount} waiting on you${liveWorkspaceCount > 0 ? ` · ${liveWorkspaceCount} live` : ""} in this workspace`
+                : `${actionableSessions.length} live session(s) in this workspace`}
+            </strong>
             <div className="ledger-row-actions">
+              {actionableSessions.length > INITIAL_ACTIONABLE_AGENTS_LIMIT ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setShowAllActionableAgents((current) => !current)}
+                >
+                  {showAllActionableAgents
+                    ? "Show fewer"
+                    : `Show all (${actionableSessions.length})`}
+                </button>
+              ) : null}
               {onOpenFleetBoard ? (
                 <button type="button" className="btn" onClick={onOpenFleetBoard}>
                   Fleet Board →
@@ -533,13 +628,22 @@ export function NeedsYouView({
             </div>
           </div>
           <div className="live-agents-mini-grid">
-            {hotSessions.slice(0, 4).map((session) => {
+            {(showAllActionableAgents
+              ? actionableSessions
+              : actionableSessions.slice(0, INITIAL_ACTIONABLE_AGENTS_LIMIT)
+            ).map((session) => {
               const isDesktopApp =
                 session.harness === "antigravity" && session.surface === "app";
               const contextPct =
                 session.contextWindow > 0
                   ? Math.min(100, Math.round((session.contextTokens / session.contextWindow) * 100))
                   : 0;
+              const isSteeringCard =
+                steeringSessionId === session.sessionId ||
+                session.lastSteer?.status === "running";
+              const isQuickSteerOpen = quickSteerId === session.sessionId;
+              const canInlineSteer = Boolean(onSteerSession && !isDesktopApp);
+
               return (
                 <div key={session.sessionId} className="live-agent-mini-card">
                   <div className="ledger-row-meta" style={{ marginBottom: "2px" }}>
@@ -564,15 +668,54 @@ export function NeedsYouView({
                   >
                     {session.title}
                   </button>
+                  {session.lastSteer ? (
+                    <div
+                      className={`fleet-steer-pill fleet-steer-pill-${session.lastSteer.status}`}
+                      title={
+                        session.lastSteer.status === "error"
+                          ? session.lastSteer.error || session.lastSteer.prompt
+                          : session.lastSteer.output || session.lastSteer.prompt
+                      }
+                    >
+                      {session.lastSteer.status === "running"
+                        ? `Steering: ${session.lastSteer.prompt}`
+                        : session.lastSteer.status === "error"
+                          ? `Steer failed · ${session.lastSteer.error || session.lastSteer.prompt}`
+                          : `Done · ${session.lastSteer.output?.split(/\r?\n/)[0]?.trim() || session.lastSteer.prompt}`}
+                    </div>
+                  ) : session.lastSnippet ? (
+                    <p className="fleet-card-snippet">
+                      <InlineMarkdown text={session.lastSnippet} />
+                    </p>
+                  ) : null}
                   <div className="ledger-row-note" style={{ margin: 0, fontSize: "0.74rem" }}>
                     {formatTokensCompact(session.contextTokens)} ({contextPct}%) ·{" "}
                     {formatRemaining(session, nowMs)}
                   </div>
                   <div className="fleet-card-actions" style={{ marginTop: "4px" }}>
+                    {canInlineSteer ? (
+                      <button
+                        type="button"
+                        className={isQuickSteerOpen ? "btn btn-choice-active" : "btn btn-primary"}
+                        aria-expanded={isQuickSteerOpen}
+                        disabled={isSteeringCard}
+                        onClick={() => {
+                          if (isQuickSteerOpen) {
+                            setQuickSteerId(null);
+                            setQuickSteerDraft("");
+                          } else {
+                            setQuickSteerId(session.sessionId);
+                            setQuickSteerDraft("");
+                          }
+                        }}
+                      >
+                        {isSteeringCard ? "Steering..." : "Steer"}
+                      </button>
+                    ) : null}
                     {session.cwd ? (
                       <button
                         type="button"
-                        className="btn btn-primary"
+                        className={canInlineSteer ? "btn" : "btn btn-primary"}
                         onClick={() =>
                           isDesktopApp
                             ? onOpenTerminal({ path: session.cwd })
@@ -583,18 +726,69 @@ export function NeedsYouView({
                               })
                         }
                       >
-                        {isDesktopApp ? "Open Terminal" : "Resume in Terminal"}
+                        {isDesktopApp ? "Open Terminal" : "Resume"}
                       </button>
-                    ) : onInspectSession ? (
+                    ) : null}
+                    {onInspectSession ? (
                       <button
                         type="button"
-                        className="btn btn-primary"
+                        className="btn"
                         onClick={() => onInspectSession(session.sessionId)}
                       >
                         Inspect
                       </button>
                     ) : null}
                   </div>
+
+                  {isQuickSteerOpen && canInlineSteer ? (
+                    <form
+                      className="fleet-quick-steer"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const trimmed = quickSteerDraft.trim();
+                        if (trimmed === "" || isSteeringCard) {
+                          return;
+                        }
+                        void Promise.resolve(onSteerSession?.(session, trimmed, "auto"));
+                        setQuickSteerDraft("");
+                        setQuickSteerId(null);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        aria-label={`Quick steer ${session.title}`}
+                        className="input-control fleet-quick-steer-input"
+                        placeholder="Send reply (Enter)..."
+                        value={quickSteerDraft}
+                        onChange={(event) => setQuickSteerDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            setQuickSteerId(null);
+                            setQuickSteerDraft("");
+                          }
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={quickSteerDraft.trim() === "" || isSteeringCard}
+                      >
+                        Send
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        aria-label="Close quick steer"
+                        onClick={() => {
+                          setQuickSteerId(null);
+                          setQuickSteerDraft("");
+                        }}
+                      >
+                        ×
+                      </button>
+                    </form>
+                  ) : null}
                 </div>
               );
             })}

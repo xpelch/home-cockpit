@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { CockpitClient } from "../api/client";
 import { gitStatusBadge, splitFilePath } from "../domain/gitStatusBadge";
 import { useResizableWidth } from "../domain/useResizableWidth";
@@ -46,25 +46,61 @@ function normalizePathKey(rawPath: string): string {
   return rawPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
+function isActionableRepoSession(session: AgentSession): boolean {
+  return (
+    session.state === "active" ||
+    session.state === "expiring" ||
+    session.activityPhase === "waiting-input" ||
+    session.lastSteer?.status === "running"
+  );
+}
+
+function sessionPriorityRank(session: AgentSession): number {
+  if (session.activityPhase === "waiting-input") return 0;
+  if (session.lastSteer?.status === "running") return 1;
+  if (session.state === "active") return 2;
+  return 3;
+}
+
 function findPathSessions(
   targetPath: string,
   repoName: string,
   isPrimaryRepo: boolean,
   radar: RadarSnapshot | null | undefined,
+  repoWorktrees: readonly WorktreeStatus[] = [],
 ): readonly AgentSession[] {
   if (!radar) {
     return [];
   }
   const normTarget = normalizePathKey(targetPath);
-  return radar.sessions.filter((session) => {
-    if (session.state !== "active" && session.state !== "expiring") {
+  const worktreePaths = repoWorktrees.map((worktree) => normalizePathKey(worktree.path));
+
+  return radar.sessions
+    .filter((session) => {
+      if (!isActionableRepoSession(session)) {
+        return false;
+      }
+      const normCwd = session.cwd ? normalizePathKey(session.cwd) : "";
+      if (
+        normCwd !== "" &&
+        (normCwd === normTarget || normCwd.startsWith(`${normTarget}/`))
+      ) {
+        return true;
+      }
+      if (isPrimaryRepo && session.belongsToWorkspace && session.matchedRepo === repoName) {
+        if (normCwd === "") {
+          return true;
+        }
+        const belongsToOtherWorktree = worktreePaths.some(
+          (wtPath) =>
+            wtPath !== normTarget &&
+            (normCwd === wtPath || normCwd.startsWith(`${wtPath}/`)),
+        );
+        return !belongsToOtherWorktree;
+      }
       return false;
-    }
-    if (normalizePathKey(session.cwd) === normTarget) {
-      return true;
-    }
-    return isPrimaryRepo && session.belongsToWorkspace && session.matchedRepo === repoName && session.cwd === "";
-  });
+    })
+    .sort((left, right) => sessionPriorityRank(left) - sessionPriorityRank(right));
 }
 
 interface RepoTargetSelection {
@@ -155,6 +191,8 @@ export function ReposView({
   const [fileDiffState, setFileDiffState] = useState<AsyncState<FileDiffPreview> | null>(
     null,
   );
+  const pendingFileSelectRef = useRef<string | null>(null);
+  const inspectSeqRef = useRef<number>(0);
 
   const sortedRepos = useMemo(() => [...repos].sort(compareRepos), [repos]);
   const attentionRepos = sortedRepos.filter(repoNeedsAttention);
@@ -219,46 +257,112 @@ export function ReposView({
     activeTarget && !activeTarget.repo.missing ? activeTarget.path : null;
   const activeBaseBranch = activeTarget?.repo.defaultBranch;
 
+  const loadFileDiff = useCallback(
+    (inspectPath: string | null, filePath: string | null): void => {
+      setSelectedFile(filePath);
+      if (!inspectPath || !filePath) {
+        setFileDiffState(null);
+        return;
+      }
+      setFileDiffState({ status: "loading" });
+      client
+        .fetchFileDiff(inspectPath, filePath)
+        .then((preview) => {
+          setFileDiffState({ status: "success", data: preview });
+        })
+        .catch((error: unknown) => {
+          const message =
+            error instanceof Error ? error.message : "Failed to load file diff";
+          setFileDiffState({ status: "error", message });
+        });
+    },
+    [client],
+  );
+
   const loadInspection = useCallback((): void => {
     if (!activeInspectPath) {
       return;
     }
+    const requestSeq = ++inspectSeqRef.current;
     setInspectState({ status: "loading" });
     setSelectedFile(null);
     setFileDiffState(null);
     client
       .fetchGitInspect(activeInspectPath, activeBaseBranch)
       .then((inspection) => {
+        if (inspectSeqRef.current !== requestSeq) {
+          return;
+        }
         setInspectState({ status: "success", data: inspection });
+
+        const pendingFile = pendingFileSelectRef.current;
+        if (pendingFile) {
+          pendingFileSelectRef.current = null;
+          const normPending = normalizePathKey(pendingFile);
+          const matchedFile = inspection.files.find(
+            (item) => normalizePathKey(item.path) === normPending,
+          );
+          if (matchedFile) {
+            loadFileDiff(activeInspectPath, matchedFile.path);
+            return;
+          }
+        }
+
+        const firstFile = inspection.files[0];
+        if (inspection.diff.trim() === "" && firstFile) {
+          loadFileDiff(activeInspectPath, firstFile.path);
+        }
       })
       .catch((error: unknown) => {
+        if (inspectSeqRef.current !== requestSeq) {
+          return;
+        }
         const message =
           error instanceof Error ? error.message : "Failed to inspect working tree";
         setInspectState({ status: "error", message });
       });
-  }, [activeBaseBranch, activeInspectPath, client]);
+  }, [activeBaseBranch, activeInspectPath, client, loadFileDiff]);
 
   useEffect(() => {
     loadInspection();
   }, [loadInspection]);
 
   const handleSelectFile = (filePath: string | null): void => {
-    setSelectedFile(filePath);
-    if (!activeInspectPath || !filePath) {
-      setFileDiffState(null);
+    loadFileDiff(activeInspectPath, filePath);
+  };
+
+  const handleJumpToConflict = (targetPath: string, filePath: string): void => {
+    const normTargetPath = normalizePathKey(targetPath);
+    const matchingRepo = repos.find((repo) =>
+      repo.worktrees.some((wt) => normalizePathKey(wt.path) === normTargetPath),
+    );
+    const matchingWorktree = matchingRepo?.worktrees.find(
+      (wt) => normalizePathKey(wt.path) === normTargetPath,
+    );
+    if (matchingRepo && matchingWorktree?.isDetached) {
+      setExpandedPoolRepos((previous) => {
+        const next = new Set(previous);
+        next.add(matchingRepo.name);
+        return next;
+      });
+    }
+
+    if (activeInspectPath && normTargetPath === normalizePathKey(activeInspectPath)) {
+      if (inspectState.status === "success") {
+        const normFile = normalizePathKey(filePath);
+        const matched = inspectState.data.files.find(
+          (item) => normalizePathKey(item.path) === normFile,
+        );
+        if (matched) {
+          loadFileDiff(activeInspectPath, matched.path);
+        }
+      }
       return;
     }
-    setFileDiffState({ status: "loading" });
-    client
-      .fetchFileDiff(activeInspectPath, filePath)
-      .then((preview) => {
-        setFileDiffState({ status: "success", data: preview });
-      })
-      .catch((error: unknown) => {
-        const message =
-          error instanceof Error ? error.message : "Failed to load file diff";
-        setFileDiffState({ status: "error", message });
-      });
+
+    pendingFileSelectRef.current = filePath;
+    setPendingRemovePath(null);
+    selectTargetPath(targetPath);
   };
 
   const togglePool = (repoName: string): void => {
@@ -361,6 +465,19 @@ export function ReposView({
               const shownWorktrees = poolExpanded
                 ? [...attachedWorktrees, ...detachedWorktrees]
                 : attachedWorktrees;
+              const conflictPaths = new Set<string>();
+              for (const conflict of repo.fileConflicts ?? []) {
+                for (const conflictPath of conflict.paths) {
+                  conflictPaths.add(normalizePathKey(conflictPath));
+                }
+              }
+              const repoSessions = findPathSessions(
+                repo.path,
+                repo.name,
+                true,
+                radar,
+                repo.worktrees,
+              );
 
               return (
                 <div key={repo.name} style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
@@ -397,6 +514,28 @@ export function ReposView({
                         {repo.openPrs > 0 ? `· ${repo.openPrs} PR` : ""}
                       </span>
                     </div>
+                    {repoSessions.length > 0 ? (
+                      <div className="ticket-agent-pill-row">
+                        {repoSessions.slice(0, 1).map((session) => (
+                          <span
+                            key={session.sessionId}
+                            className={
+                              session.state === "active" ||
+                              session.activityPhase === "waiting-input"
+                                ? "ticket-agent-pill ticket-agent-pill-active"
+                                : "ticket-agent-pill"
+                            }
+                          >
+                            <span className="live-dot" aria-hidden="true" />
+                            {session.harness} ·{" "}
+                            {session.activityPhase === "waiting-input"
+                              ? "waiting"
+                              : session.activityPhase || session.state}
+                            {repoSessions.length > 1 ? ` (+${repoSessions.length - 1})` : ""}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                     {repo.scope ? (
                       <p className="master-item-snippet">
                         <InlineMarkdown text={repo.scope} />
@@ -409,6 +548,13 @@ export function ReposView({
                       activeTarget?.kind === "worktree" &&
                       activeTarget.path === worktree.path;
                     const wtTone = worktree.isClean ? "ok" : "new";
+                    const hasWorktreeConflict = conflictPaths.has(normalizePathKey(worktree.path));
+                    const worktreeSessions = findPathSessions(
+                      worktree.path,
+                      repo.name,
+                      false,
+                      radar,
+                    );
                     return (
                       <button
                         key={worktree.path}
@@ -436,23 +582,32 @@ export function ReposView({
                               {worktree.branch}
                             </span>
                           </span>
-                          <span>{worktreeSafetyLabel(worktree)}</span>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                            {hasWorktreeConflict ? (
+                              <span className="stamp stamp-hold">Conflict</span>
+                            ) : null}
+                            <span>{worktreeSafetyLabel(worktree)}</span>
+                          </span>
                         </div>
-                        {findPathSessions(worktree.path, repo.name, false, radar).length > 0 ? (
+                        {worktreeSessions.length > 0 ? (
                           <div className="ticket-agent-pill-row">
-                            {findPathSessions(worktree.path, repo.name, false, radar)
+                            {worktreeSessions
                               .slice(0, 1)
                               .map((session) => (
                                 <span
                                   key={session.sessionId}
                                   className={
-                                    session.state === "active"
+                                    session.state === "active" ||
+                                    session.activityPhase === "waiting-input"
                                       ? "ticket-agent-pill ticket-agent-pill-active"
                                       : "ticket-agent-pill"
                                   }
                                 >
                                   <span className="live-dot" aria-hidden="true" />
-                                  {session.harness} · {session.activityPhase || session.state}
+                                  {session.harness} ·{" "}
+                                  {session.activityPhase === "waiting-input"
+                                    ? "waiting"
+                                    : session.activityPhase || session.state}
                                 </span>
                               ))}
                           </div>
@@ -528,18 +683,21 @@ export function ReposView({
                           activeTarget.repo.name,
                           activeTarget.kind === "repo",
                           radar,
+                          activeTarget.kind === "repo" ? activeTarget.repo.worktrees : [],
                         ).map((session) => (
                           <button
                             key={session.sessionId}
                             type="button"
                             className={
-                              session.state === "active"
+                              session.state === "active" ||
+                              session.activityPhase === "waiting-input"
                                 ? "ticket-agent-pill ticket-agent-pill-active chip-btn"
                                 : "ticket-agent-pill chip-btn"
                             }
                             onClick={() => onInspectSession(session.sessionId)}
                           >
                             <span className="live-dot" aria-hidden="true" />
+                            {session.activityPhase === "waiting-input" ? "Waiting · " : ""}
                             {session.harness} · {session.title} →
                           </button>
                         ))
@@ -633,12 +791,46 @@ export function ReposView({
               <div className="notice-banner notice-banner-error" role="alert">
                 <strong>Parallel edit conflict risk</strong> — same file touched across multiple
                 checkouts:{" "}
-                {activeTarget.repo.fileConflicts?.map((conflict, idx) => (
-                  <span key={conflict.file}>
-                    {idx > 0 ? "; " : ""}
-                    <code>{conflict.file}</code> ({conflict.branches.join(" vs ")})
-                  </span>
-                ))}
+                {activeTarget.repo.fileConflicts?.map((conflict, idx) => {
+                  const preferredPath =
+                    conflict.paths.find(
+                      (candidate) =>
+                        normalizePathKey(candidate) === normalizePathKey(activeTarget.path),
+                    ) ??
+                    conflict.paths[0] ??
+                    activeTarget.path;
+                  return (
+                    <span key={conflict.file} className="conflict-item">
+                      {idx > 0 ? "; " : ""}
+                      <button
+                        type="button"
+                        className="conflict-link-btn"
+                        title={`Inspect ${conflict.file} diff`}
+                        onClick={() => handleJumpToConflict(preferredPath, conflict.file)}
+                      >
+                        <code>{conflict.file}</code>
+                      </button>{" "}
+                      (
+                      {conflict.branches.map((branchName, branchIdx) => {
+                        const branchPath = conflict.paths[branchIdx] ?? preferredPath;
+                        return (
+                          <span key={`${conflict.file}-${branchName}-${branchIdx}`}>
+                            {branchIdx > 0 ? " vs " : ""}
+                            <button
+                              type="button"
+                              className="conflict-branch-btn"
+                              title={`Jump to ${branchPath}`}
+                              onClick={() => handleJumpToConflict(branchPath, conflict.file)}
+                            >
+                              {branchName} →
+                            </button>
+                          </span>
+                        );
+                      })}
+                      )
+                    </span>
+                  );
+                })}
               </div>
             ) : null}
 

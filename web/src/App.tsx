@@ -139,6 +139,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
   const [isSavingDigest, setIsSavingDigest] = useState<boolean>(false);
   const [isLiveConnected, setIsLiveConnected] = useState<boolean>(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState<boolean>(false);
+  const [dismissedPrNotice, setDismissedPrNotice] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const sidebarResize = useResizableWidth("home-cockpit-sidebar-width", 232, 180, 400);
   const masterResize = useResizableWidth("home-cockpit-master-width", 310, 265, 600);
@@ -1440,9 +1441,18 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
           onOpenCommandPalette={() => setShowCommandPalette(true)}
         />
 
-        {snapshotState.data.prNotice ? (
+        {snapshotState.data.prNotice &&
+        snapshotState.data.prNotice !== dismissedPrNotice ? (
           <div className="workbench-topbar-notice" role="status">
-            PR status notice: {snapshotState.data.prNotice}
+            <span>PR status notice: {snapshotState.data.prNotice}</span>
+            <button
+              type="button"
+              className="btn workbench-topbar-dismiss"
+              aria-label="Dismiss PR status notice"
+              onClick={() => setDismissedPrNotice(snapshotState.data.prNotice ?? null)}
+            >
+              ×
+            </button>
           </div>
         ) : null}
 
@@ -1455,6 +1465,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               tickets={snapshotState.data.tickets}
               repos={snapshotState.data.repos}
               selectedTicketKey={selectedTicketKey}
+              steeringSessionId={steeringSessionId}
               masterWidth={masterResize.width}
               masterResizeHandle={masterResizeHandle}
               onSelectTicket={(ticket) => setSelectedTicketKey(ticket.key)}
@@ -1469,6 +1480,7 @@ export function App({ client: injectedClient }: AppProps): ReactNode {
               onArchiveItem={(kind, itemId) => void handleArchiveItem(kind, itemId)}
               onSaveDecision={(input) => void handleSaveDecision(input)}
               onFixFailingCI={handleFixFailingCI}
+              onSteerSession={handleSteerSession}
               onGoToSweep={() => {
                 setSelectedTicketKey(null);
                 setActiveTab("sweep");

@@ -203,6 +203,7 @@ function buildSnapshot(): Snapshot {
         updatedAt: "2026-11-26T12:00:00Z",
       },
     ],
+    prNotice: "glace-vive: gh auth token expired",
     archive: [
       {
         kind: "ticket",
@@ -499,6 +500,11 @@ describe("App", () => {
     expect(await screen.findByText("Gen 4 overnight decisions")).toBeVisible();
     expect(screen.getByText(/1\. Fork ADR for Leaf Guard/)).toBeVisible();
     expect(screen.queryByText("Resume session 30269e29")).not.toBeInTheDocument();
+
+    const prNotice = screen.getByRole("status");
+    expect(prNotice).toHaveTextContent("PR status notice: glace-vive: gh auth token expired");
+    await user.click(screen.getByRole("button", { name: "Dismiss PR status notice" }));
+    expect(screen.queryByText(/PR status notice:/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Option A" }));
 

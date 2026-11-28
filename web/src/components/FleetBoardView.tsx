@@ -1,6 +1,12 @@
-import type { ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { findTicketForSession } from "../domain/sessionLink";
-import type { AgentSession, OpenTerminalInput, RepoStatus, Ticket } from "../domain/types";
+import type {
+  AgentSession,
+  OpenTerminalInput,
+  PermissionMode,
+  RepoStatus,
+  Ticket,
+} from "../domain/types";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
 import { InlineMarkdown } from "./MarkdownPreview";
 
@@ -9,12 +15,19 @@ interface FleetBoardViewProps {
   readonly tickets?: readonly Ticket[];
   readonly repos?: readonly RepoStatus[];
   readonly compactingSessionId?: string | null;
+  readonly steeringSessionId?: string | null;
+  readonly steerPermissionMode?: PermissionMode;
   readonly selectedIds?: ReadonlySet<string>;
   readonly onToggleSelectSession?: (sessionId: string) => void;
   readonly onSelectSession: (sessionId: string) => void;
   readonly onOpenTicket?: (ticketKey: string) => void;
   readonly onOpenTerminal?: (input: OpenTerminalInput) => void;
   readonly onCompactSession?: (session: AgentSession) => void;
+  readonly onSteerSession?: (
+    session: AgentSession,
+    prompt: string,
+    permissionMode?: PermissionMode,
+  ) => Promise<void> | void;
 }
 
 type FleetColumnId = "waiting" | "running" | "warm" | "idle";
@@ -64,13 +77,19 @@ export function FleetBoardView({
   tickets = [],
   repos = [],
   compactingSessionId,
+  steeringSessionId,
+  steerPermissionMode = "auto",
   selectedIds,
   onToggleSelectSession,
   onSelectSession,
   onOpenTicket,
   onOpenTerminal,
   onCompactSession,
+  onSteerSession,
 }: FleetBoardViewProps): ReactNode {
+  const [quickSteerSessionId, setQuickSteerSessionId] = useState<string | null>(null);
+  const [quickSteerDraft, setQuickSteerDraft] = useState<string>("");
+
   const waiting: AgentSession[] = [];
   const running: AgentSession[] = [];
   const warm: AgentSession[] = [];
@@ -100,10 +119,22 @@ export function FleetBoardView({
     { id: "idle", title: "Idle / Cold", toneClass: "stamp-other", sessions: idle },
   ];
 
+  const boardStyle = {
+    "--fleet-grid-cols": columns
+      .map((column) =>
+        column.sessions.length === 0 ? "minmax(120px, 0.42fr)" : "minmax(220px, 1fr)",
+      )
+      .join(" "),
+  } as CSSProperties;
+
   return (
-    <div className="fleet-board" role="region" aria-label="Agent fleet board">
+    <div className="fleet-board" style={boardStyle} role="region" aria-label="Agent fleet board">
       {columns.map((column) => (
-        <section key={column.id} className="fleet-column" aria-label={column.title}>
+        <section
+          key={column.id}
+          className={column.sessions.length === 0 ? "fleet-column fleet-column-empty" : "fleet-column"}
+          aria-label={column.title}
+        >
           <header className="fleet-column-header">
             <span className={`stamp ${column.toneClass}`}>{column.title}</span>
             <span className="sidebar-count">{column.sessions.length}</span>
@@ -129,6 +160,10 @@ export function FleetBoardView({
                 const canResumeTerminal = Boolean(
                   session.cwd && session.belongsToWorkspace && onOpenTerminal && !isDesktopApp,
                 );
+                const canSteerCard = Boolean(onSteerSession && !isDesktopApp);
+                const isSteeringCard =
+                  steeringSessionId === session.sessionId || session.lastSteer?.status === "running";
+                const isQuickSteerOpen = quickSteerSessionId === session.sessionId;
                 const cardMenuItems: ActionMenuItem[] = [];
                 if (canResumeTerminal) {
                   cardMenuItems.push({
@@ -256,6 +291,25 @@ export function FleetBoardView({
                           Inspect
                         </button>
                       )}
+                      {canSteerCard ? (
+                        <button
+                          type="button"
+                          className={isQuickSteerOpen ? "btn btn-choice-active" : "btn"}
+                          aria-expanded={isQuickSteerOpen}
+                          disabled={isSteeringCard}
+                          onClick={() => {
+                            if (isQuickSteerOpen) {
+                              setQuickSteerSessionId(null);
+                              setQuickSteerDraft("");
+                            } else {
+                              setQuickSteerSessionId(session.sessionId);
+                              setQuickSteerDraft("");
+                            }
+                          }}
+                        >
+                          {isSteeringCard ? "Steering..." : "Steer"}
+                        </button>
+                      ) : null}
                       <ActionMenu
                         compact
                         align="left"
@@ -263,6 +317,58 @@ export function FleetBoardView({
                         items={cardMenuItems}
                       />
                     </div>
+
+                    {isQuickSteerOpen && canSteerCard ? (
+                      <form
+                        className="fleet-quick-steer"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const trimmed = quickSteerDraft.trim();
+                          if (trimmed === "" || isSteeringCard) {
+                            return;
+                          }
+                          void Promise.resolve(
+                            onSteerSession?.(session, trimmed, steerPermissionMode),
+                          );
+                          setQuickSteerDraft("");
+                          setQuickSteerSessionId(null);
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          aria-label={`Quick steer ${session.title}`}
+                          className="input-control fleet-quick-steer-input"
+                          placeholder="Send reply (Enter)..."
+                          value={quickSteerDraft}
+                          onChange={(event) => setQuickSteerDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                              setQuickSteerSessionId(null);
+                              setQuickSteerDraft("");
+                            }
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          className="btn btn-primary"
+                          disabled={quickSteerDraft.trim() === "" || isSteeringCard}
+                        >
+                          Send
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-label="Close quick steer"
+                          onClick={() => {
+                            setQuickSteerSessionId(null);
+                            setQuickSteerDraft("");
+                          }}
+                        >
+                          ×
+                        </button>
+                      </form>
+                    ) : null}
                   </article>
                 );
               })
